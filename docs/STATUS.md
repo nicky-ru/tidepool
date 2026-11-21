@@ -30,4 +30,4 @@ Local verification passed the frozen install, contract build and typecheck, 46 H
 
 The testnet setup task reports wallet and funding status by default. Explicit flags create missing Foundry wallets and top up test gas. A local RPC fixture verified 14 initial transfers and zero transfers on rerun. Circle faucet claims remain a manual step.
 
-Public testnet deployment and the live acceptance gates remain NOT RUN.
+The first public deployment attempt stopped when Lasna rejected a zero priority fee. Lasna Ignition configuration now sets a 1 wei tip, verified in the local deployment test. The `testnet-001` retry deployed the Lasna coordinator and all three Sepolia routers. The four deployment receipts are recorded in `packages/contracts/ignition/deployments/testnet-001/contracts.json`. Automation funding and onboarding are pending, and the live acceptance gates remain NOT RUN.

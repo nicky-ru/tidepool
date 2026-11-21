@@ -133,10 +133,18 @@ void test(
     );
     const directory = await mkdtemp(join(tmpdir(), 'reactive402-ignition-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
+    const lasnaIgnition = config.networks.lasna?.ignition;
+    assert.equal(lasnaIgnition?.maxPriorityFeePerGas, 1n);
     const networks = Object.fromEntries(
       chains.map(({ url, chainId }, index) => [
         names[index],
-        { type: 'http' as const, url, chainId, accounts: 'remote' as const },
+        {
+          type: 'http' as const,
+          url,
+          chainId,
+          accounts: 'remote' as const,
+          ...(chainId === lasna.chainId && { ignition: lasnaIgnition }),
+        },
       ]),
     );
     const createHre = (networkConfig = networks) =>
@@ -234,6 +242,10 @@ void test(
     const coordinatorReceipt = await lasna.client.getTransactionReceipt({
       hash: manifest.coordinatorTransactionHash,
     });
+    const coordinatorTransaction = await lasna.client.getTransaction({
+      hash: manifest.coordinatorTransactionHash,
+    });
+    assert.equal(coordinatorTransaction.maxPriorityFeePerGas, 1n);
     assert.equal(coordinatorReceipt.status, 'success');
     assert.equal(
       String(coordinatorReceipt.blockNumber),

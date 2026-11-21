@@ -17,6 +17,10 @@ function testnet(chainId: number, rpc: string) {
     chainId,
     url: configVariable(rpc),
     accounts: [configVariable('TESTNET_OPERATOR_PRIVATE_KEY')],
+    // Lasna's RPC suggests a zero tip, but its transaction pool requires 1 wei.
+    ...(chainId === testnetNetworks.lasna.chainId && {
+      ignition: { maxPriorityFeePerGas: 1n },
+    }),
   };
 }
 
