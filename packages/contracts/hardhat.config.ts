@@ -1,11 +1,72 @@
-import { defineConfig } from 'hardhat/config';
+import { configVariable, defineConfig, task } from 'hardhat/config';
+import { ArgumentType } from 'hardhat/types/arguments';
 import viem from '@nomicfoundation/hardhat-viem';
 import nodeTest from '@nomicfoundation/hardhat-node-test-runner';
+import ignitionViem from '@nomicfoundation/hardhat-ignition-viem';
+import keystore from '@nomicfoundation/hardhat-keystore';
+import { testnetNetworks } from './scripts/testnet-networks.js';
+
+const compiler = {
+  version: '0.8.29',
+  settings: { optimizer: { enabled: true, runs: 200 }, evmVersion: 'paris' },
+};
+
+function testnet(chainId: number, rpc: string) {
+  return {
+    type: 'http' as const,
+    chainId,
+    url: configVariable(rpc),
+    accounts: [configVariable('TESTNET_OPERATOR_PRIVATE_KEY')],
+  };
+}
+
 export default defineConfig({
-  plugins: [viem, nodeTest],
-  solidity: {
-    version: '0.8.29',
-    settings: { optimizer: { enabled: true, runs: 200 }, evmVersion: 'paris' },
+  plugins: [viem, nodeTest, ignitionViem, keystore],
+  tasks: [
+    task('setup-testnet', 'Check or prepare testnet wallets and funding')
+      .addOption({
+        name: 'funder',
+        type: ArgumentType.STRING,
+        defaultValue: 'firstDev',
+      })
+      .addFlag({
+        name: 'createWallets',
+        description: 'Create missing encrypted Foundry wallets',
+      })
+      .addFlag({
+        name: 'passwordOnly',
+        description: 'Use password-only wallet creation',
+      })
+      .addFlag({
+        name: 'broadcast',
+        description: 'Send native gas top-ups to role wallets',
+      })
+      .setAction(() => import('./scripts/testnet-setup.js'))
+      .build(),
+    task(
+      'deploy-testnet',
+      'Preflight or deploy a versioned Reactive402 testnet release',
+    )
+      .addOption({
+        name: 'release',
+        type: ArgumentType.STRING,
+        defaultValue: '',
+      })
+      .addFlag({
+        name: 'broadcast',
+        description: 'Send deployment transactions',
+      })
+      .setAction(() => import('./scripts/testnet-deploy.js'))
+      .build(),
+  ],
+  solidity: { profiles: { default: compiler, production: compiler } },
+  networks: {
+    hardhatMainnet: { type: 'edr-simulated', chainType: 'l1' },
+    ...Object.fromEntries(
+      Object.entries(testnetNetworks).map(([name, { chainId, rpcEnv }]) => [
+        name,
+        testnet(chainId, rpcEnv),
+      ]),
+    ),
   },
-  networks: { hardhatMainnet: { type: 'edr-simulated', chainType: 'l1' } },
 });

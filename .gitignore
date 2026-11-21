@@ -10,6 +10,7 @@ coverage/
 playwright-report/
 test-results/
 reports/
+packages/contracts/ignition/deployments/
 *.tsbuildinfo
 *.sqlite
 *.sqlite-wal

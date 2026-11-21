@@ -21,3 +21,13 @@ The dashboard now uses the reference site's graphite and gray colors. The simula
 ### Handoff
 
 This work has local deterministic evidence. Hosted CI and public testnet verification were not run for this change.
+
+## Testnet deployment
+
+The contracts package provides a Hardhat Ignition command for the Lasna coordinator and the three Sepolia routers. The default invocation is a read-only preflight. Broadcasting uses the funded operator key and an explicit release ID. Keep the per-chain journals to resume deployment and use the completed contract manifest for manual funding and vault onboarding. [Testnet wallet and deployment runbook](testnet-wallet-runbook.md)
+
+Local verification passed the frozen install, contract build and typecheck, 46 Hardhat tests, and nine payment-service tests. The Ignition integration used four local chains to verify preflight, partial deployment recovery, same-release replay, and fresh addresses for a new release.
+
+The testnet setup task reports wallet and funding status by default. Explicit flags create missing Foundry wallets and top up test gas. A local RPC fixture verified 14 initial transfers and zero transfers on rerun. Circle faucet claims remain a manual step.
+
+Public testnet deployment and the live acceptance gates remain NOT RUN.

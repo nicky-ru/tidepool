@@ -1,6 +1,18 @@
 # Reactive402 testnet wallet runbook
 
-Prepare the wallets and gas for Lasna, Base Sepolia, Ethereum Sepolia, and Unichain Sepolia. The first Sweep uses Unichain Sepolia as the source and Base Sepolia as the preferred chain.
+Prepare the wallets and gas for Lasna, Base Sepolia, Ethereum Sepolia, and Unichain Sepolia, then deploy the contracts with Hardhat Ignition. The first Sweep uses Unichain Sepolia as the source and Base Sepolia as the preferred chain.
+
+## Automated wallet and gas setup
+
+From the repository root, export the four HTTPS RPC variables listed in step 2 and use your funded Foundry wallet alias in place of `firstDev` if it differs.
+
+```sh
+pnpm --filter @reactive402/contracts setup:testnet --funder firstDev
+```
+
+This reports the available wallets, balances, and any test USDC still needed. Add `--create-wallets` to create missing encrypted Foundry keystores. On macOS, wallet creation uses Touch ID unless you add `--password-only`. Add `--broadcast` to send native test gas up to the targets in step 3. You can combine both flags. Reruns read on-chain balances and skip transfers to wallets already at their target.
+
+Copy the public address exports from the report. Complete any listed USDC claims manually in Circle’s faucet, then continue at step 5 for the one-time Ignition signer import. Steps 1–4 below also document the manual workflow. [Circle testnet faucet](https://faucet.circle.com/)
 
 ## 1. Create the role wallets
 
@@ -37,7 +49,7 @@ SPONSOR=$(cast wallet address --account FacilitatorSponsor)
 
 ## 2. Verify the RPCs and check the funding wallet
 
-Set the four RPC variables locally. Use HTTPS endpoints if you plan to reuse them for the local payment services, which use viem’s HTTP transport. Check the reported chain IDs, then read the funder’s native balance on each chain.
+Set the four RPC variables locally. Use HTTPS endpoints for Ignition and the local payment services. Check the reported chain IDs, then read the funder’s native balance on each chain.
 
 | Network          | RPC variable           | Chain ID   | Gas    |
 | ---------------- | ---------------------- | ---------- | ------ |
@@ -71,7 +83,7 @@ These starting allocations assume empty role wallets. Check existing balances be
 
 | Network          | Operator    | Merchant    | Maker      | FacilitatorSponsor |
 | ---------------- | ----------- | ----------- | ---------- | ------------------ |
-| Lasna            | 0.50 lREACT | 0.10 lREACT |            |                    |
+| Lasna            | 1.50 lREACT | 0.10 lREACT |            |                    |
 | Ethereum Sepolia | 0.01 ETH    | 0.005 ETH   | 0.005 ETH  | 0.005 ETH          |
 | Base Sepolia     | 0.0012 ETH  | 0.0004 ETH  | 0.0004 ETH | 0.0004 ETH         |
 | Unichain Sepolia | 0.0012 ETH  | 0.0004 ETH  | 0.0004 ETH | 0.0004 ETH         |
@@ -87,7 +99,7 @@ send_test_gas() {
 }
 
 # Lasna
-send_test_gas "$REACTIVE_RPC" 5318007 "$OPERATOR" 0.50ether &&
+send_test_gas "$REACTIVE_RPC" 5318007 "$OPERATOR" 1.50ether &&
   send_test_gas "$REACTIVE_RPC" 5318007 "$MERCHANT" 0.10ether
 
 # Ethereum Sepolia
@@ -109,7 +121,7 @@ send_test_gas "$UNICHAIN_RPC" 1301 "$OPERATOR" 0.0012ether &&
   send_test_gas "$UNICHAIN_RPC" 1301 "$SPONSOR" 0.0004ether
 ```
 
-For additional lREACT, Reactive’s faucet accepts test ETH on Ethereum Sepolia or Base Sepolia and credits Lasna. Use the published contract and limits for the sending chain. [Reactive Lasna faucet](https://dev.reactive.network/reactive-mainnet#get-testnet-react)
+For additional lREACT, Reactive’s faucet can credit the Lasna operator directly from Ethereum Sepolia or Base Sepolia. Check Ignition’s deployment estimate and budget separately for the coordinator’s automation reserve after deployment. [Reactive Lasna faucet](https://dev.reactive.network/reactive-mainnet#get-testnet-react) · [Reactive fee funding](https://dev.reactive.network/economy)
 
 ## 4. Claim and verify test USDC
 
@@ -136,3 +148,42 @@ cast call "$UNICHAIN_USDC" 'balanceOf(address)(uint256)' "$BUYER" \
 ```
 
 Keep the seed USDC in the role wallets until the vaults are created and their addresses are verified. Before testing purchases on Base Sepolia and Ethereum Sepolia, fund `Buyer` with at least 0.01 USDC on each of those chains as well. Record the later purchase and Sweep receipts against the [live acceptance gates](ACCEPTANCE.md).
+
+## 5. Configure the Ignition signer
+
+From the repository root, use the Node version in `.node-version` and run `pnpm install --frozen-lockfile`. In the terminal with the public addresses and HTTPS RPC variables from steps 1 and 2, export them for Hardhat.
+
+```sh
+export OPERATOR MERCHANT MAKER
+export REACTIVE_RPC BASE_SEPOLIA_RPC ETHEREUM_SEPOLIA_RPC UNICHAIN_RPC
+```
+
+Store the private key of the existing funded `Operator` in Hardhat's encrypted keystore once. Enter it at the hidden value prompt for `TESTNET_OPERATOR_PRIVATE_KEY`. The command may also prompt for a password for the Hardhat keystore. The merchant and maker will use Foundry for their later onboarding transactions. [Hardhat encrypted configuration](https://hardhat.org/docs/guides/configuration-variables#managing-secrets-with-the-hardhat-keystore-plugin)
+
+On macOS, this copies the key from the Foundry keystore directly to the clipboard so you can paste into the hidden Hardhat prompt. The last command clears the clipboard. Use a private terminal and keep the key out of command arguments and files.
+
+```sh
+cast wallet decrypt-keystore Operator --json | jq -erj '.data.private_key' | pbcopy
+pnpm --filter @reactive402/contracts exec hardhat keystore set TESTNET_OPERATOR_PRIVATE_KEY
+printf '' | pbcopy
+```
+
+## 6. Preflight and deploy a release
+
+Start with the read-only preflight. Use the returned chain and operator balance checks to confirm the four networks and funded signer before broadcasting.
+
+```sh
+pnpm --filter @reactive402/contracts deploy:testnet --release testnet-001
+```
+
+When preflight passes, run the same command with `--broadcast`. Ignition deploys the coordinator on Lasna first and uses its address to deploy the three routers. Review the estimated gas and operator balance reported before each new deployment.
+
+```sh
+pnpm --filter @reactive402/contracts deploy:testnet --release testnet-001 --broadcast
+```
+
+Keep the journals under `packages/contracts/ignition/deployments/testnet-001-<chainId>/`. Reuse the release ID with the same inputs and bytecode to resume a partial deployment. Use a fresh release ID for changed contract code or constructor inputs. [Ignition deployment resumption](https://hardhat.org/ignition/docs/guides/deploy)
+
+If Ignition reports an uncertain submission, check the operator's transactions and follow Ignition's recovery instructions. Use `ignition track-tx` only when Ignition requests it and you have confirmed the transaction hash. Keep the original journal for recovery. [Ignition error handling](https://hardhat.org/ignition/docs/explanations/error-handling)
+
+After all four deployments succeed, find their addresses, transaction hashes, and mined blocks in `packages/contracts/ignition/deployments/testnet-001/contracts.json`. Save the public contract metadata with the testnet evidence. Use those addresses for the next operations in order: fund automation, create and seed the vaults, then register the chains and verify the snapshots.

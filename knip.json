@@ -14,8 +14,15 @@
     },
     "packages/contracts": {
       "entry": ["src/index.ts", "test/**/*.ts", "scripts/dashboard-fixture.ts"],
-      "project": ["src/**/*.ts", "test/**/*.ts", "test-support/**/*.ts"],
-      "ignoreDependencies": ["@openzeppelin/contracts"]
+      "project": [
+        "src/**/*.ts",
+        "test/**/*.ts",
+        "test-support/**/*.ts",
+        "scripts/**/*.ts",
+        "ignition/modules/**/*.ts"
+      ],
+      "ignoreDependencies": ["@openzeppelin/contracts"],
+      "ignoreBinaries": ["cast"]
     },
     "apps/web": {
       "entry": ["src/index.ts", "test/integrated-dashboard.tsx"],

@@ -5,18 +5,26 @@
   "type": "module",
   "scripts": {
     "build": "hardhat build",
+    "deploy:testnet": "hardhat deploy-testnet",
+    "setup:testnet": "hardhat setup-testnet",
     "test": "hardhat test",
     "typecheck": "tsc --noEmit",
     "lint": "solhint \"contracts/**/*.sol\" \"test/**/*.sol\""
   },
   "devDependencies": {
-    "@reactive402/config-ts": "workspace:*",
-    "hardhat": "3.22.0",
-    "@nomicfoundation/hardhat-viem": "3.1.0",
+    "@nomicfoundation/hardhat-ignition": "3.1.10",
+    "@nomicfoundation/hardhat-ignition-viem": "3.1.6",
+    "@nomicfoundation/hardhat-keystore": "3.1.2",
     "@nomicfoundation/hardhat-node-test-runner": "3.1.2",
-    "viem": "2.57.20",
+    "@nomicfoundation/hardhat-utils": "5.1.2",
+    "@nomicfoundation/hardhat-verify": "3.1.5",
+    "@nomicfoundation/hardhat-viem": "3.1.0",
+    "@nomicfoundation/ignition-core": "3.1.11",
+    "@reactive402/config-ts": "workspace:*",
     "@reactive402/shared": "workspace:*",
-    "@reactive402/testkit": "workspace:*"
+    "@reactive402/testkit": "workspace:*",
+    "hardhat": "3.22.0",
+    "viem": "2.57.20"
   },
   "dependencies": {
     "@openzeppelin/contracts": "5.2.0"
