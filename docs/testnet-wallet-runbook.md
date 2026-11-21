@@ -1,0 +1,138 @@
+# Reactive402 testnet wallet runbook
+
+Prepare the wallets and gas for Lasna, Base Sepolia, Ethereum Sepolia, and Unichain Sepolia. The first Sweep uses Unichain Sepolia as the source and Base Sepolia as the preferred chain.
+
+## 1. Create the role wallets
+
+Create five disposable wallets with Foundry `cast`. On macOS, `--touch-id` enrolls Touch ID-assisted unlock for the encrypted keystore. On other platforms, omit that flag and use a keystore password. If the aliases already exist, reuse them.
+
+```sh
+for role in Operator Merchant Maker Buyer FacilitatorSponsor; do
+  cast wallet new --touch-id "$role" || break
+done
+cast wallet list
+```
+
+| Alias                | Purpose                                                |
+| -------------------- | ------------------------------------------------------ |
+| `Operator`           | Deploys contracts, admits chains, and funds automation |
+| `Merchant`           | Creates merchant vaults and configures Sweep           |
+| `Maker`              | Creates maker vaults and supplies payout liquidity     |
+| `Buyer`              | Signs x402 purchase authorizations                     |
+| `FacilitatorSponsor` | Pays the gas for x402 settlements                      |
+
+Use the same address for each role across the testnets. The merchant and maker addresses must be distinct. Keep keystores, passwords, private keys, and credential-bearing RPC URLs local.
+
+Resolve the public addresses in the terminal you’ll use for funding. Set `FUNDER_ACCOUNT` to the alias of your existing testnet gas wallet.
+
+```sh
+FUNDER_ACCOUNT=firstDev
+FUNDER=$(cast wallet address --account "$FUNDER_ACCOUNT")
+OPERATOR=$(cast wallet address --account Operator)
+MERCHANT=$(cast wallet address --account Merchant)
+MAKER=$(cast wallet address --account Maker)
+BUYER=$(cast wallet address --account Buyer)
+SPONSOR=$(cast wallet address --account FacilitatorSponsor)
+```
+
+## 2. Verify the RPCs and check the funding wallet
+
+Set the four RPC variables locally. Use HTTPS endpoints if you plan to reuse them for the local payment services, which use viem’s HTTP transport. Check the reported chain IDs, then read the funder’s native balance on each chain.
+
+| Network          | RPC variable           | Chain ID   | Gas    |
+| ---------------- | ---------------------- | ---------- | ------ |
+| Lasna            | `REACTIVE_RPC`         | `5318007`  | lREACT |
+| Base Sepolia     | `BASE_SEPOLIA_RPC`     | `84532`    | ETH    |
+| Ethereum Sepolia | `ETHEREUM_SEPOLIA_RPC` | `11155111` | ETH    |
+| Unichain Sepolia | `UNICHAIN_RPC`         | `1301`     | ETH    |
+
+```sh
+check_chain() {
+  actual_chain=$(cast chain-id --rpc-url "${1:?Set the RPC URL first}") || return 1
+  if [ "$actual_chain" != "$2" ]; then
+    printf 'Expected chain %s, got %s\n' "$2" "$actual_chain" >&2
+    return 1
+  fi
+}
+
+check_chain "$REACTIVE_RPC" 5318007 &&
+  cast balance "$FUNDER" --ether --rpc-url "$REACTIVE_RPC"
+check_chain "$BASE_SEPOLIA_RPC" 84532 &&
+  cast balance "$FUNDER" --ether --rpc-url "$BASE_SEPOLIA_RPC"
+check_chain "$ETHEREUM_SEPOLIA_RPC" 11155111 &&
+  cast balance "$FUNDER" --ether --rpc-url "$ETHEREUM_SEPOLIA_RPC"
+check_chain "$UNICHAIN_RPC" 1301 &&
+  cast balance "$FUNDER" --ether --rpc-url "$UNICHAIN_RPC"
+```
+
+## 3. Distribute testnet gas
+
+These starting allocations assume empty role wallets. Check existing balances before retrying or topping up, and keep enough on the funding wallet for its own gas. Estimate deployment and callback funding separately before committing those transactions. [Reactive fee funding](https://dev.reactive.network/economy)
+
+| Network          | Operator    | Merchant    | Maker      | FacilitatorSponsor |
+| ---------------- | ----------- | ----------- | ---------- | ------------------ |
+| Lasna            | 0.50 lREACT | 0.10 lREACT |            |                    |
+| Ethereum Sepolia | 0.01 ETH    | 0.005 ETH   | 0.005 ETH  | 0.005 ETH          |
+| Base Sepolia     | 0.0012 ETH  | 0.0004 ETH  | 0.0004 ETH | 0.0004 ETH         |
+| Unichain Sepolia | 0.0012 ETH  | 0.0004 ETH  | 0.0004 ETH | 0.0004 ETH         |
+
+The sponsor covers settlement gas for the buyer. Run one network’s funding block at a time, confirm successful receipts, and check the printed recipient balances. `ether` in the `cast` commands also expresses lREACT amounts in 18-decimal units on Lasna.
+
+```sh
+send_test_gas() {
+  check_chain "$1" "$2" &&
+    cast send "${3:?Set the recipient address first}" --value "$4" \
+      --account "$FUNDER_ACCOUNT" --rpc-url "$1" &&
+    cast balance "$3" --ether --rpc-url "$1"
+}
+
+# Lasna
+send_test_gas "$REACTIVE_RPC" 5318007 "$OPERATOR" 0.50ether &&
+  send_test_gas "$REACTIVE_RPC" 5318007 "$MERCHANT" 0.10ether
+
+# Ethereum Sepolia
+send_test_gas "$ETHEREUM_SEPOLIA_RPC" 11155111 "$OPERATOR" 0.01ether &&
+  send_test_gas "$ETHEREUM_SEPOLIA_RPC" 11155111 "$MERCHANT" 0.005ether &&
+  send_test_gas "$ETHEREUM_SEPOLIA_RPC" 11155111 "$MAKER" 0.005ether &&
+  send_test_gas "$ETHEREUM_SEPOLIA_RPC" 11155111 "$SPONSOR" 0.005ether
+
+# Base Sepolia
+send_test_gas "$BASE_SEPOLIA_RPC" 84532 "$OPERATOR" 0.0012ether &&
+  send_test_gas "$BASE_SEPOLIA_RPC" 84532 "$MERCHANT" 0.0004ether &&
+  send_test_gas "$BASE_SEPOLIA_RPC" 84532 "$MAKER" 0.0004ether &&
+  send_test_gas "$BASE_SEPOLIA_RPC" 84532 "$SPONSOR" 0.0004ether
+
+# Unichain Sepolia
+send_test_gas "$UNICHAIN_RPC" 1301 "$OPERATOR" 0.0012ether &&
+  send_test_gas "$UNICHAIN_RPC" 1301 "$MERCHANT" 0.0004ether &&
+  send_test_gas "$UNICHAIN_RPC" 1301 "$MAKER" 0.0004ether &&
+  send_test_gas "$UNICHAIN_RPC" 1301 "$SPONSOR" 0.0004ether
+```
+
+For additional lREACT, Reactive’s faucet accepts test ETH on Ethereum Sepolia or Base Sepolia and credits Lasna. Use the published contract and limits for the sending chain. [Reactive Lasna faucet](https://dev.reactive.network/reactive-mainnet#get-testnet-react)
+
+## 4. Claim and verify test USDC
+
+Select **USDC**, choose the network for each claim, and enter the role wallet’s public address. Circle lists a 20 USDC claim and a two-hour request interval. [Circle testnet faucet](https://faucet.circle.com/)
+
+| Network          | Recipient                | Amount needed for the first Sweep                 |
+| ---------------- | ------------------------ | ------------------------------------------------- |
+| Unichain Sepolia | `Merchant` (`$MERCHANT`) | 9.99 USDC to seed the merchant vault              |
+| Base Sepolia     | `Maker` (`$MAKER`)       | 9.95 USDC to seed the preferred-chain maker vault |
+| Unichain Sepolia | `Buyer` (`$BUYER`)       | 0.01 USDC for the purchase that triggers Sweep    |
+
+Verify each claim using `balanceOf`. The token addresses below match the [network reference](network-reference.json). A successful 20 USDC claim to an empty wallet returns `20000000` atomic units. [Circle’s canonical USDC addresses](https://developers.circle.com/stablecoins/usdc-contract-addresses)
+
+```sh
+UNICHAIN_USDC=0x31d0220469e10c4E71834a79b1f276d740d3768F
+BASE_SEPOLIA_USDC=0x036CbD53842c5426634e7929541eC2318f3dCF7e
+
+cast call "$UNICHAIN_USDC" 'balanceOf(address)(uint256)' "$MERCHANT" \
+  --rpc-url "$UNICHAIN_RPC"
+cast call "$BASE_SEPOLIA_USDC" 'balanceOf(address)(uint256)' "$MAKER" \
+  --rpc-url "$BASE_SEPOLIA_RPC"
+cast call "$UNICHAIN_USDC" 'balanceOf(address)(uint256)' "$BUYER" \
+  --rpc-url "$UNICHAIN_RPC"
+```
+
+Keep the seed USDC in the role wallets until the vaults are created and their addresses are verified. Before testing purchases on Base Sepolia and Ethereum Sepolia, fund `Buyer` with at least 0.01 USDC on each of those chains as well. Record the later purchase and Sweep receipts against the [live acceptance gates](ACCEPTANCE.md).
