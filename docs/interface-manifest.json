@@ -1,0 +1,10 @@
+{
+  "revision": 1,
+  "sourceSha256": "ebcef09a399dd2158ad2094fc63157bc9503ec3cfe467ac2af93023a97a79ca2",
+  "interfaces": {
+    "IRouter": "ea4074b6c2846013e0745bfbbfc9d2c4681175d13e7a1c501ae4a21c03bab849",
+    "IVault": "edf47bcc8578b25951973b3ae6ff8f990dcdd85b75fb32ca1709256c420dcefd",
+    "ICoordinator": "815c92517f79f09859f9b3c236568d20f9a644ed979b29982b1a688c6d883962",
+    "ProtocolCodec": "c96dbc4e9f02bb7f4a6b651c0c62697b15481584a1420e4aae81062d896fb154"
+  }
+}

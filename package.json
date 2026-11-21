@@ -1,0 +1,43 @@
+{
+  "name": "reactive402",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.25.0",
+  "engines": {
+    "node": "24.22.1",
+    "pnpm": "11.25.0"
+  },
+  "scripts": {
+    "format:check": "prettier . --check",
+    "format": "prettier . --write",
+    "lint": "eslint . && pnpm --filter @reactive402/contracts lint",
+    "typecheck": "pnpm generate && turbo run typecheck",
+    "generate": "pnpm --filter @reactive402/contracts build && node scripts/generate-abis.mjs",
+    "test": "vitest run && pnpm --filter @reactive402/contracts test",
+    "build": "pnpm generate && turbo run build",
+    "knip": "knip",
+    "duplicates": "jscpd .",
+    "test:e2e": "playwright test",
+    "verify": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm build && pnpm knip && pnpm duplicates && pnpm test:e2e"
+  },
+  "devDependencies": {
+    "turbo": "2.11.11",
+    "typescript": "5.9.3",
+    "eslint": "10.15.0",
+    "@eslint/js": "10.0.1",
+    "typescript-eslint": "8.72.2",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "globals": "17.14.0",
+    "prettier": "3.10.1",
+    "prettier-plugin-solidity": "2.4.1",
+    "solhint": "6.2.5",
+    "vitest": "5.1.0",
+    "jsdom": "31.0.1",
+    "@playwright/test": "1.65.1",
+    "knip": "6.45.1",
+    "jscpd": "5.4.3",
+    "@types/node": "24.10.1",
+    "tsx": "4.23.15"
+  }
+}

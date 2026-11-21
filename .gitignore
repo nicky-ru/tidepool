@@ -1,0 +1,17 @@
+node_modules/
+dist/
+artifacts/
+cache/
+.turbo/
+.env
+.env.*
+!.env.example
+coverage/
+playwright-report/
+test-results/
+reports/
+*.tsbuildinfo
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal

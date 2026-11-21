@@ -1,0 +1,14 @@
+pnpm-lock.yaml
+node_modules
+dist
+artifacts
+cache
+.turbo
+coverage
+playwright-report
+test-results
+reports
+packages/contracts/vendor
+packages/shared/src/abis.ts
+HANDOFF-MANIFEST.json
+docs/references/Watcher*

@@ -1,0 +1,27 @@
+{
+  "verifiedFromOfficialPages": "2026-11-16",
+  "tokenSource": "https://developers.circle.com/stablecoins/usdc-contract-addresses",
+  "proxySource": "https://dev.reactive.network/origins-and-destinations",
+  "note": "Address reference only. Token EIP712 domain and actual runtime compatibility must be read/verified locally before funded use; no router/vault deployment is implied.",
+  "coordinatorChainId": 5318007,
+  "chains": [
+    {
+      "chainId": 84532,
+      "name": "Base Sepolia",
+      "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      "callbackProxy": "0x476F44b11F5C942c58f4c8E3d0300E5710743585"
+    },
+    {
+      "chainId": 11155111,
+      "name": "Ethereum Sepolia",
+      "token": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
+      "callbackProxy": "0xAa14d9Cd0f788Ca23d11805986C1d8bd035D23b4"
+    },
+    {
+      "chainId": 1301,
+      "name": "Unichain Sepolia",
+      "token": "0x31d0220469e10c4E71834a79b1f276d740d3768F",
+      "callbackProxy": "0x775c9B990ADe401060B78D0e98684eEf8d2466C1"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "name": "@reactive402/shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --outDir dist"
+  },
+  "devDependencies": {
+    "@reactive402/config-ts": "workspace:*"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "viem": "2.57.20"
+  }
+}

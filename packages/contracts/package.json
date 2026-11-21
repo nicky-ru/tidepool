@@ -1,0 +1,24 @@
+{
+  "name": "@reactive402/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "hardhat build",
+    "test": "hardhat test",
+    "typecheck": "tsc --noEmit",
+    "lint": "solhint \"contracts/**/*.sol\" \"test/**/*.sol\""
+  },
+  "devDependencies": {
+    "@reactive402/config-ts": "workspace:*",
+    "hardhat": "3.22.0",
+    "@nomicfoundation/hardhat-viem": "3.1.0",
+    "@nomicfoundation/hardhat-node-test-runner": "3.1.2",
+    "viem": "2.57.20",
+    "@reactive402/shared": "workspace:*",
+    "@reactive402/testkit": "workspace:*"
+  },
+  "dependencies": {
+    "@openzeppelin/contracts": "5.2.0"
+  }
+}

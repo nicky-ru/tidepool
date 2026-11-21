@@ -1,0 +1,4 @@
+{
+  "extends": "@reactive402/config-ts/base",
+  "include": ["src", "test", "hardhat.config.ts"]
+}

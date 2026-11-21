@@ -1,0 +1,23 @@
+{
+  "name": "@reactive402/facilitator",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --outDir dist",
+    "dev": "tsx src/local.ts"
+  },
+  "devDependencies": {
+    "@reactive402/config-ts": "workspace:*",
+    "@types/express": "5.0.6",
+    "@reactive402/testkit": "workspace:*"
+  },
+  "dependencies": {
+    "@reactive402/shared": "workspace:*",
+    "express": "5.3.0",
+    "@x402/core": "2.31.0",
+    "@x402/evm": "2.31.0",
+    "viem": "2.57.20"
+  }
+}

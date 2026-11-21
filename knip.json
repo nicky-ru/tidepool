@@ -1,0 +1,25 @@
+{
+  "workspaces": {
+    ".": {
+      "entry": ["scripts/*.mjs", "e2e/*.ts"],
+      "project": ["scripts/*.mjs", "e2e/*.ts", "*.ts", "*.mjs"]
+    },
+    "apps/*": {
+      "entry": ["src/index.ts", "src/serverless.ts"],
+      "project": ["src/**/*.{ts,tsx}"]
+    },
+    "packages/*": {
+      "entry": ["src/index.ts"],
+      "project": ["src/**/*.ts"]
+    },
+    "packages/contracts": {
+      "entry": ["src/index.ts", "test/**/*.ts", "scripts/dashboard-fixture.ts"],
+      "project": ["src/**/*.ts", "test/**/*.ts", "test-support/**/*.ts"],
+      "ignoreDependencies": ["@openzeppelin/contracts"]
+    },
+    "apps/web": {
+      "entry": ["src/index.ts", "test/integrated-dashboard.tsx"],
+      "project": ["src/**/*.{ts,tsx}"]
+    }
+  }
+}

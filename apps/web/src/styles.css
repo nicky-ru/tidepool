@@ -1,0 +1,155 @@
+:root {
+  font:
+    16px/1.5 system-ui,
+    sans-serif;
+  color: #edf1ec;
+  background: #101717;
+  color-scheme: dark;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+h1,
+h2,
+p {
+  margin: 0.35em 0 0.75em;
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  border: 1px solid #47615b;
+  background: #172425;
+  color: inherit;
+  padding: 0.45rem 0.8rem;
+  border-radius: 0.4rem;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid #98dfbd;
+}
+.app-shell {
+  display: grid;
+  grid-template-columns: 14rem minmax(0, 1fr);
+}
+.sidebar,
+.panel,
+.stat,
+.preview,
+.topbar {
+  padding: 1.1rem;
+  background: #1b2726;
+}
+.sidebar nav,
+.withdrawal-form,
+.form-grid,
+fieldset,
+.policy-chains {
+  display: grid;
+  gap: 0.7rem;
+}
+.sidebar nav button {
+  text-align: left;
+}
+.main-shell {
+  min-width: 0;
+}
+main {
+  padding: clamp(0.7rem, 2vw, 2rem);
+}
+.panel,
+.stat {
+  border: 1px solid #34514a;
+  border-radius: 0.65rem;
+  margin: 0.7rem 0;
+}
+.stats-grid,
+.two-column,
+.flow,
+.topbar {
+  display: flex;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.stat {
+  flex: 1;
+}
+.stat span,
+.stat strong,
+.stat small,
+label small {
+  display: block;
+}
+.stat strong {
+  font-size: 1.4rem;
+}
+.table-scroll {
+  overflow: auto;
+}
+td,
+th {
+  padding: 0.45rem;
+  text-align: left;
+}
+textarea {
+  width: 100%;
+  min-height: 12rem;
+}
+.eyebrow,
+.positive,
+.accent {
+  color: #9be8bc;
+}
+.alert,
+.mode-banner,
+.preview,
+.footer {
+  padding: 0.7rem 1rem;
+}
+.warning,
+.danger {
+  color: #f8c987;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@media (max-width: 760px) {
+  .app-shell {
+    display: block;
+  }
+  .sidebar nav {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .form-grid,
+  .withdrawal-form {
+    grid-template-columns: 1fr;
+  }
+  .stat {
+    min-width: 9rem;
+  }
+  .panel {
+    overflow-wrap: anywhere;
+  }
+  input,
+  select,
+  button {
+    max-width: 100%;
+  }
+}

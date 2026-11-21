@@ -1,0 +1,19 @@
+{
+  "name": "@reactive402/testkit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --outDir dist"
+  },
+  "devDependencies": {
+    "@reactive402/config-ts": "workspace:*"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@reactive402/shared": "workspace:*"
+  }
+}

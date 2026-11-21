@@ -1,0 +1,22 @@
+{
+  "minLines": 8,
+  "minTokens": 80,
+  "reporters": ["console", "json"],
+  "output": "reports/duplication",
+  "ignore": [
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/vendor/**",
+    "**/artifacts/**",
+    "**/cache/**",
+    "**/.git/**",
+    "**/.turbo/**",
+    "**/reports/**",
+    "**/playwright-report/**",
+    "**/test-results/**",
+    "**/abis.ts",
+    "pnpm-lock.yaml",
+    "docs/references/**"
+  ],
+  "format": ["typescript", "tsx", "javascript", "solidity"]
+}
