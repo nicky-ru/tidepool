@@ -48,15 +48,13 @@ async function mount() {
       },
     });
     root.render(
-      <>
-        <div className="preview">Local Hardhat integration</div>
-        <Dashboard
-          adapter={adapter}
-          account={undefined}
-          connect={() => {}}
-          walletLabel="No local wallet configured"
-        />
-      </>,
+      <Dashboard
+        environmentLabel="Local Hardhat integration"
+        adapter={adapter}
+        account={undefined}
+        connect={() => {}}
+        walletLabel="No local wallet configured"
+      />,
     );
   } catch (error) {
     root.render(<main role="alert">{String(error)}</main>);

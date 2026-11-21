@@ -4,7 +4,7 @@ test('dashboard reads shared USDC fixtures through the protocol adapter', async 
 }) => {
   await page.goto('/');
   await expect(
-    page.getByRole('heading', { name: 'Your revenue. One destination.' }),
+    page.getByRole('heading', { name: 'Treasury overview', exact: true }),
   ).toBeVisible();
   await expect(
     page.getByText('Simulated treasury', { exact: true }),

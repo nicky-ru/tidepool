@@ -19,7 +19,7 @@
     },
     "apps/web": {
       "entry": ["src/index.ts", "test/integrated-dashboard.tsx"],
-      "project": ["src/**/*.{ts,tsx}"]
+      "project": ["src/**/*.{ts,tsx,css}"]
     }
   }
 }

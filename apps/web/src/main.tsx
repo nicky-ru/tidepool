@@ -6,6 +6,8 @@ import {
   MockTreasuryAdapter,
   type FixtureName,
 } from '@reactive402/testkit';
+import { Button } from '@/components/ui/button';
+import { NativeSelect } from '@/components/ui/native-select';
 import { Dashboard } from './App.js';
 import './styles.css';
 function LocalPreview() {
@@ -20,37 +22,41 @@ function LocalPreview() {
     return new MockTreasuryAdapter(snapshot, () => 1000);
   }, [name, makerToppedUp]);
   return (
-    <>
-      <div className="preview">
-        <label>
-          Simulation scenario{' '}
-          <select
-            value={name}
-            onChange={(e) => {
-              setName(e.target.value as FixtureName);
-              setMakerToppedUp(false);
-            }}
-          >
-            {fixtureNames.map((n) => (
-              <option key={n}>{n}</option>
-            ))}
-          </select>
-        </label>
-        {name === 'depleted' && !makerToppedUp && (
-          <button onClick={() => setMakerToppedUp(true)}>
-            Simulate maker top-up
-          </button>
-        )}
-      </div>
-      <Dashboard
-        key={`${name}-${makerToppedUp}`}
-        adapter={adapter}
-        account={connected ? adapter.snapshot.config.merchant : undefined}
-        connect={() => connect(true)}
-        walletLabel="Use simulated merchant"
-        now={() => 1000}
-      />
-    </>
+    <Dashboard
+      headerTools={
+        <>
+          <label>
+            Simulation scenario{' '}
+            <NativeSelect
+              value={name}
+              onChange={(e) => {
+                setName(e.target.value as FixtureName);
+                setMakerToppedUp(false);
+              }}
+            >
+              {fixtureNames.map((n) => (
+                <option key={n}>{n}</option>
+              ))}
+            </NativeSelect>
+          </label>
+          {name === 'depleted' && !makerToppedUp && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setMakerToppedUp(true)}
+            >
+              Simulate maker top-up
+            </Button>
+          )}
+        </>
+      }
+      key={`${name}-${makerToppedUp}`}
+      adapter={adapter}
+      account={connected ? adapter.snapshot.config.merchant : undefined}
+      connect={() => connect(true)}
+      walletLabel="Use simulated merchant"
+      now={() => 1000}
+    />
   );
 }
 createRoot(document.getElementById('root')!).render(<LocalPreview />);

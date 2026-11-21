@@ -18,8 +18,22 @@ import {
 import { Dashboard } from './App.js';
 
 afterEach(cleanup);
-function setup(name: FixtureName = 'waiting', admitted = true) {
+Object.defineProperty(window, 'matchMedia', {
+  configurable: true,
+  value: (media: string) => ({
+    media,
+    matches: false,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  }),
+});
+function setup(
+  name: FixtureName = 'waiting',
+  admitted = true,
+  configure?: (snapshot: ReturnType<typeof fixture>) => void,
+) {
   const s = fixture(name);
+  configure?.(s);
   const adapter = new MockTreasuryAdapter(s, () => 1000);
   render(
     <Dashboard
@@ -33,7 +47,7 @@ function setup(name: FixtureName = 'waiting', admitted = true) {
 }
 async function navigate(name: string) {
   await screen.findByRole('heading', {
-    name: 'Your revenue. One destination.',
+    name: 'Treasury overview',
   });
   fireEvent.click(screen.getByRole('button', { name }));
 }
@@ -54,6 +68,32 @@ describe('treasury permissions and exact state', () => {
     expect(screen.getAllByText('9.990000').length).toBeGreaterThan(0);
     expect(screen.getAllByText('Unavailable').length).toBeGreaterThan(0);
     expect(screen.getByText(/Maker funds belong to the maker/)).toBeVisible();
+  });
+  test('withdrawal uses the local reservation when coordinator accounting differs', async () => {
+    const { adapter } = setup('waiting', true, (s) => {
+      const balance = s.balances.find((entry) => entry.chainId === 1301)!;
+      balance.merchantReserved = 0n;
+      balance.actualMerchantReserved = { kind: 'known', value: 9_000_000n };
+    });
+    const submit = vi.spyOn(adapter, 'submit');
+    const row = await screen.findByRole('row', { name: /Unichain Sepolia/ });
+    expect(within(row).getByText('0.990000')).toBeVisible();
+    expect(within(row).getByText('9.000000 reserved')).toBeVisible();
+
+    fireEvent.change(screen.getByLabelText('Withdrawal chain'), {
+      target: { value: '1301' },
+    });
+    fireEvent.change(screen.getByLabelText('Recipient address'), {
+      target: { value: address(777) },
+    });
+    fireEvent.change(screen.getByLabelText('Amount (USDC)'), {
+      target: { value: '1.000000' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Withdraw free USDC' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'exceeds known free balance',
+    );
+    expect(submit).not.toHaveBeenCalled();
   });
   test('committed delivery has no cancellation or timeout refund control', async () => {
     setup('committed');
@@ -100,7 +140,7 @@ describe('treasury permissions and exact state', () => {
     const { adapter } = setup('committed');
     const submit = vi.spyOn(adapter, 'submit');
     await screen.findByRole('heading', {
-      name: 'Your revenue. One destination.',
+      name: 'Treasury overview',
     });
     fireEvent.change(screen.getByLabelText('Withdrawal chain'), {
       target: { value: '1301' },
@@ -219,7 +259,7 @@ describe('configuration and recovery', () => {
   test('onboarding creation is gated and simulated readiness is explicit', async () => {
     const { s } = setup('onboarding');
     await screen.findByRole('heading', {
-      name: 'Your revenue. One destination.',
+      name: 'Treasury overview',
     });
     const row = screen
       .getByText('Unichain Sepolia', { selector: 'strong' })
@@ -253,6 +293,32 @@ describe('exports', () => {
       await screen.findByRole('button', { name: 'Copied configuration' }),
     ).toBeVisible();
     expect(writeText).toHaveBeenCalledOnce();
+  });
+  test('a clipboard failure leaves the configuration available for manual copy', async () => {
+    setup();
+    const writeText = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Clipboard denied'))
+      .mockResolvedValueOnce(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    await navigate('Export & history');
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Copy payment configuration' }),
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Clipboard unavailable',
+    );
+    expect(screen.getByLabelText('Payment configuration')).toBeVisible();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Copy payment configuration' }),
+    );
+    expect(
+      await screen.findByRole('button', { name: 'Copied configuration' }),
+    ).toBeVisible();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
   test('stale configuration fails closed rather than exporting empty payment options', async () => {
     setup('stale');

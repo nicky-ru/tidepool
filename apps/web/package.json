@@ -10,18 +10,25 @@
   },
   "devDependencies": {
     "@reactive402/config-ts": "workspace:*",
+    "@tailwindcss/vite": "4.3.5",
     "@testing-library/dom": "10.4.1",
     "@testing-library/jest-dom": "7.0.1",
     "@testing-library/react": "16.3.3",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
+    "tailwindcss": "4.3.5",
     "vite": "8.3.8"
   },
   "dependencies": {
     "@reactive402/shared": "workspace:*",
     "@reactive402/testkit": "workspace:*",
+    "class-variance-authority": "0.7.1",
+    "cn": "0.5.2",
+    "lucide-react": "1.77.0",
+    "radix-ui": "1.8.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "tw-animate-css": "1.4.0",
     "viem": "2.57.20"
   }
 }

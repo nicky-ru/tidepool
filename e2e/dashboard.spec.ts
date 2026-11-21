@@ -1,5 +1,4 @@
 import { test, expect } from '@playwright/test';
-import { mkdir } from 'node:fs/promises';
 
 test('onboarding initializes six simulated chains and preserves clear simulation labeling', async ({
   page,
@@ -148,34 +147,74 @@ test('depletion, committed recovery and claim have distinct behavior', async ({
 
 test('desktop and narrow layouts stay accessible and produce UI evidence', async ({
   page,
-}) => {
+}, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 1100 });
   await page.goto('/');
   await expect(
-    page.getByRole('heading', { name: 'Your revenue. One destination.' }),
+    page.getByRole('heading', { name: 'Treasury overview', exact: true }),
   ).toBeVisible();
   await expect(
     page.getByText('9.990000', { exact: true }).first(),
   ).toBeVisible();
-  await mkdir('docs/evidence/dashboard', { recursive: true });
   await page.screenshot({
-    path: 'docs/evidence/dashboard/dashboard-desktop.png',
+    path: testInfo.outputPath('dashboard-desktop.png'),
     fullPage: true,
   });
+  const toggle = page.getByRole('button', { name: 'Toggle sidebar' });
+  const desktopSidebar = page.locator('[data-slot="sidebar"][data-state]');
+  await expect(desktopSidebar).toHaveAttribute('data-state', 'expanded');
+  await toggle.press('Enter');
+  await expect(desktopSidebar).toHaveAttribute('data-state', 'collapsed');
+  await toggle.press('Enter');
+  await expect(desktopSidebar).toHaveAttribute('data-state', 'expanded');
+
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(
     page.getByRole('button', { name: 'Use simulated merchant' }),
   ).toBeVisible();
-  expect(
-    await page.evaluate(
+  const noPageOverflow = () =>
+    page.evaluate(
       () => document.documentElement.scrollWidth <= window.innerWidth,
-    ),
-  ).toBe(true);
+    );
+  await expect.poll(noPageOverflow).toBe(true);
   await page.screenshot({
-    path: 'docs/evidence/dashboard/dashboard-mobile.png',
+    path: testInfo.outputPath('dashboard-mobile.png'),
     fullPage: true,
   });
   await page.getByRole('button', { name: 'Use simulated merchant' }).focus();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('button', { name: '0x0000…0001' })).toBeVisible();
+
+  const drawer = page.getByRole('dialog');
+  await toggle.press('Enter');
+  await expect(
+    drawer.getByRole('button', { name: 'Overview', exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(drawer).toBeHidden();
+  await expect(toggle).toBeFocused();
+
+  for (const name of [
+    'Settlement',
+    'Configuration',
+    'Recovery',
+    'Export & history',
+  ]) {
+    await toggle.press('Enter');
+    await drawer.getByRole('button', { name, exact: true }).press('Enter');
+    await expect(drawer).toBeHidden();
+    await expect(
+      page.getByRole('heading', { level: 1, name, exact: true }),
+    ).toBeVisible();
+    await expect.poll(noPageOverflow).toBe(true);
+  }
+
+  await page.getByLabel('Simulation scenario').selectOption('depleted');
+  await expect(
+    page.getByRole('heading', { name: 'Waiting for maker liquidity' }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Simulate maker top-up' }),
+  ).toBeVisible();
+  await expect.poll(noPageOverflow).toBe(true);
 });
