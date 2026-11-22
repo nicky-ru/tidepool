@@ -12,7 +12,16 @@ import {
 import { Button } from '@/components/ui/button';
 import { InjectedDashboard } from './InjectedDashboard.js';
 
-const clients = createTestnetClients();
+const clients = createTestnetClients(
+  import.meta.env.DEV
+    ? new Map(
+        [...testnetNetworks.keys()].map((chainId) => [
+          chainId,
+          `/api/testnet-rpc/${chainId}`,
+        ]),
+      )
+    : undefined,
+);
 type CreateAdapter = React.ComponentProps<
   typeof InjectedDashboard
 >['createAdapter'];

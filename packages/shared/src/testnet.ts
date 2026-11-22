@@ -29,6 +29,7 @@ export const testnetDeployment = {
     chainId: release.coordinatorChainId,
     address: getAddress(release.coordinator),
     startBlock: BigInt(release.coordinatorStartBlock),
+    rpcEnv: 'REACTIVE_RPC',
   },
   chains: release.chains.map((route) => {
     const explorer = testnetNetworks.get(route.chainId)?.blockExplorers

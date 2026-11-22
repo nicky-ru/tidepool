@@ -13,6 +13,7 @@ import {
   type PublicClient,
   type WalletClient,
 } from 'viem';
+import { reactiveTestnet } from 'viem/chains';
 import { abis } from './abis.js';
 import {
   validatePolicy,
@@ -835,18 +836,41 @@ export function createViemTreasuryAdapter(
           break;
       }
     }
-    const wallet = await options.wallet(chainId, account);
-    if ((await wallet.getChainId()) !== chainId || wallet.chain?.id !== chainId)
-      throw new Error('Wallet network switch required');
-    if (!(await wallet.getAddresses()).some((a) => equalAddress(a, account)))
-      throw new Error('Requested wallet account unavailable');
-    const request = {
+    const transaction = {
       from: account,
       to,
       data,
       value: numberToHex(value),
-      chainId: numberToHex(chainId),
     };
+    let fees;
+    if (chainId === reactiveTestnet.id) {
+      const client = clientFor(chainId);
+      // Supply every field Brave would otherwise estimate from Lasna fee history.
+      const [gas, quote, { baseFeePerGas }] = await Promise.all([
+        client.request({ method: 'eth_estimateGas', params: [transaction] }),
+        client.request({ method: 'eth_maxPriorityFeePerGas' }),
+        client.getBlock({ blockTag: 'latest' }),
+      ]);
+      if (baseFeePerGas == null) throw new Error('Lasna base fee unavailable');
+      const quotedTip = BigInt(quote);
+      const tip = quotedTip > 1n ? quotedTip : 1n;
+      fees = {
+        gas,
+        maxPriorityFeePerGas: numberToHex(tip),
+        maxFeePerGas: numberToHex(2n * baseFeePerGas + tip),
+      };
+    }
+    const request = {
+      ...transaction,
+      chainId: numberToHex(chainId),
+      ...fees,
+    };
+    const wallet = await options.wallet(chainId, account);
+    const [active] = await wallet.getAddresses();
+    if (!active || !equalAddress(active, account))
+      throw new Error('Requested wallet account unavailable');
+    if ((await wallet.getChainId()) !== chainId || wallet.chain?.id !== chainId)
+      throw new Error('Wallet network switch required');
     const hash = await wallet.request({
       method: 'eth_sendTransaction',
       params: [request],

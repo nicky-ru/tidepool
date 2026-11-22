@@ -1,6 +1,17 @@
 import { expect, test as base, type Page } from '@playwright/test';
 import { withDashboardFixture } from '../packages/contracts/test-support/dashboard-process.js';
 
+type WalletTransaction = {
+  chainId: string;
+  from: string;
+  to: string;
+  data: string;
+  value: string;
+  gas?: string;
+  maxFeePerGas?: string;
+  maxPriorityFeePerGas?: string;
+};
+
 const test = base.extend<{ fixtureUrl: string; onboardingFixtureUrl: string }>({
   // eslint-disable-next-line no-empty-pattern -- Playwright requires destructured fixture dependencies.
   fixtureUrl: async ({}, use) => withDashboardFixture(use),
@@ -110,8 +121,9 @@ test('admitted wallets onboard an empty registry and recover test fee funding in
   const { roles } = (await release.json()) as {
     roles: Record<'merchant' | 'maker' | 'operator', string>;
   };
+  const coordinatorId = 5318007;
 
-  await page.addInitScript(() => {
+  await page.addInitScript((lasnaId) => {
     let account = '0x1000000000000000000000000000000000000000';
     let chainId = '0x1';
     let connected = false;
@@ -119,8 +131,22 @@ test('admitted wallets onboard an empty registry and recover test fee funding in
     const networkIds = new Set(['0x1']);
     const listeners = new Map<string, Set<(value: unknown) => void>>();
     const sent: { chainId: number; hash: string }[] = [];
+    const signingRequests: WalletTransaction[] = [];
     function emit(name: string, value: unknown) {
       for (const listener of listeners.get(name) ?? []) listener(value);
+    }
+    async function rpc<T>(method: string, params: unknown[]): Promise<T> {
+      const response = await fetch(`/__integration/rpc/${Number(chainId)}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      });
+      const { result, error } = (await response.json()) as {
+        result?: T;
+        error?: { message: string };
+      };
+      if (result === undefined) throw new Error(error?.message ?? 'No result');
+      return result;
     }
     const provider = {
       on(name: string, listener: (value: unknown) => void) {
@@ -169,7 +195,8 @@ test('admitted wallets onboard an empty registry and recover test fee funding in
             networkIds.add(requested.chainId);
             return null;
           case 'eth_sendTransaction': {
-            const transaction = requested as { chainId: string; from: string };
+            const transaction = requested as WalletTransaction;
+            signingRequests.push(transaction);
             if (
               !connected ||
               transaction.from.toLowerCase() !== account.toLowerCase() ||
@@ -177,21 +204,23 @@ test('admitted wallets onboard an empty registry and recover test fee funding in
               chainId === '0x1'
             )
               throw new Error('Wrong account or network');
-            const response = await fetch(
-              `/__integration/rpc/${Number(chainId)}`,
-              {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-              },
-            );
-            const rpc = (await response.json()) as {
-              result?: string;
-              error?: { message: string };
-            };
-            if (!rpc.result) throw new Error(rpc.error?.message ?? 'No hash');
-            sent.push({ chainId: Number(chainId), hash: rpc.result });
-            return rpc.result;
+            if (
+              Number(chainId) === lasnaId &&
+              (!transaction.gas ||
+                !transaction.maxFeePerGas ||
+                !transaction.maxPriorityFeePerGas)
+            ) {
+              const history = await rpc<{ reward: string[][] }>(
+                'eth_feeHistory',
+                ['0x2', 'latest', [20, 50, 80]],
+              );
+              if (history.reward.some((row) => row.length === 0))
+                throw new Error('Brave fee estimation requires block rewards');
+              throw new Error('Lasna signing requires explicit gas and fees');
+            }
+            const hash = await rpc<string>(method, params ?? []);
+            sent.push({ chainId: Number(chainId), hash });
+            return hash;
           }
           default:
             throw new Error(`Unexpected injected wallet call ${method}`);
@@ -202,6 +231,7 @@ test('admitted wallets onboard an empty registry and recover test fee funding in
       ethereum: provider,
       fixtureWallet: {
         sent,
+        signingRequests,
         select(address: string) {
           account = address;
           emit('accountsChanged', [account]);
@@ -211,7 +241,7 @@ test('admitted wallets onboard an empty registry and recover test fee funding in
         },
       },
     });
-  });
+  }, coordinatorId);
 
   await routeFixture(page, fixtureUrl);
   await page.goto('/integrated-dashboard.html?onboarding');
@@ -221,15 +251,15 @@ test('admitted wallets onboard an empty registry and recover test fee funding in
       .getByRole('row', { name: new RegExp(`Local chain ${chainId}`) });
   const createVault = (chainId: number) =>
     balanceRow(chainId).getByRole('button', { name: 'Create vault' });
-  const sentTransactions = () =>
+  const walletActivity = () =>
     page.evaluate(
       () =>
-        (
-          Reflect.get(window, 'fixtureWallet') as {
-            sent: { chainId: number; hash: string }[];
-          }
-        ).sent,
+        Reflect.get(window, 'fixtureWallet') as {
+          sent: { chainId: number; hash: string }[];
+          signingRequests: WalletTransaction[];
+        },
     );
+  const sentTransactions = async () => (await walletActivity()).sent;
   let sentCount = 0;
   const confirmedReceipt = page.getByRole('status').filter({
     hasText: 'Transaction confirmed',
@@ -261,10 +291,9 @@ test('admitted wallets onboard an empty registry and recover test fee funding in
       ).select(address);
     }, roles[role]);
   }
-  const coordinatorId = 5318007;
   const preferredId = 84532;
   const sourceId = 1301;
-  const routeIds = [preferredId, sourceId, 11155111];
+  const routeIds = [sourceId, preferredId, 11155111];
 
   await expect(
     page.getByText('Local Hardhat onboarding', { exact: true }),
@@ -317,9 +346,90 @@ test('admitted wallets onboard an empty registry and recover test fee funding in
   await selectRole('operator');
   const register = (id: number) =>
     balanceRow(id).getByRole('button', { name: 'Register chain' });
+  const lasnaRpcPath = `/__integration/rpc/${coordinatorId}`;
+  let failNextEstimate = true;
+  await page.route(`**${lasnaRpcPath}`, async (route) => {
+    const rpc = route.request().postDataJSON() as {
+      method: string;
+      id: number;
+    };
+    if (failNextEstimate && rpc.method === 'eth_estimateGas') {
+      failNextEstimate = false;
+      await route.fulfill({
+        json: {
+          jsonrpc: '2.0',
+          id: rpc.id,
+          error: { code: -32000, message: 'Local Lasna estimate failed' },
+        },
+      });
+      return;
+    }
+    await route.fallback();
+  });
+  await register(sourceId).click();
+  await expect(page.getByRole('alert')).toContainText(
+    'Local Lasna estimate failed',
+  );
+  expect((await walletActivity()).signingRequests).toHaveLength(sentCount);
+
+  const fixtureLasnaRpc = new URL(`/rpc/${coordinatorId}`, fixtureUrl).href;
+  const [latestBlock, feeHistory] = await Promise.all([
+    request.post(fixtureLasnaRpc, {
+      data: {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'eth_getBlockByNumber',
+        params: ['latest', false],
+      },
+    }),
+    request.post(fixtureLasnaRpc, {
+      data: {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'eth_feeHistory',
+        params: ['0x2', 'latest', [20, 50, 80]],
+      },
+    }),
+  ]);
+  await expect(latestBlock).toBeOK();
+  await expect(feeHistory).toBeOK();
+  expect(await feeHistory.json()).toMatchObject({
+    result: { reward: [[], []] },
+  });
+  const {
+    result: { baseFeePerGas },
+  } = (await latestBlock.json()) as {
+    result: { baseFeePerGas: string };
+  };
   for (const chainId of routeIds) {
-    await register(chainId).click();
+    const [estimate] = await Promise.all([
+      chainId === sourceId
+        ? page.waitForResponse(
+            (response) =>
+              response.url().endsWith(lasnaRpcPath) &&
+              response.request().postDataJSON()?.method === 'eth_estimateGas',
+          )
+        : undefined,
+      register(chainId).click(),
+    ]);
     const hash = await confirm(coordinatorId);
+    if (estimate) {
+      const {
+        params: [transaction],
+      } = estimate.request().postDataJSON() as {
+        params: [Pick<WalletTransaction, 'from' | 'to' | 'data' | 'value'>];
+      };
+      const { result: gas } = (await estimate.json()) as { result: string };
+      expect((await walletActivity()).signingRequests.at(-1)).toMatchObject({
+        from: transaction.from,
+        to: transaction.to,
+        data: transaction.data,
+        value: transaction.value,
+        gas,
+        maxFeePerGas: `0x${(2n * BigInt(baseFeePerGas) + 1n).toString(16)}`,
+        maxPriorityFeePerGas: '0x1',
+      });
+    }
     await expect(
       balanceRow(chainId).getByText(/waiting for authenticated snapshots/i),
     ).toBeVisible();

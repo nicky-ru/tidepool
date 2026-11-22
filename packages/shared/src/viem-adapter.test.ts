@@ -126,11 +126,14 @@ function harness(withManifest = false) {
             throw new Error('Simulated RPC unavailable');
           if (method === 'eth_chainId') return toHex(chainId);
           if (method === 'eth_blockNumber') return toHex(state.blockNumber);
+          if (method === 'eth_estimateGas') return '0x2b0cc';
+          if (method === 'eth_maxPriorityFeePerGas') return '0x5';
           if (method === 'eth_getBlockByNumber')
             return {
               number: toHex(state.blockNumber),
               hash: hash(999),
               timestamp: toHex(state.timestamp),
+              baseFeePerGas: '0x64',
             };
           if (method === 'eth_getBalance') return toHex(1_000n);
           if (method === 'eth_call') {
@@ -401,6 +404,11 @@ describe('real viem adapter over controlled JSON-RPC transport', () => {
     await adapter.submit({ kind: 'reconcile', chainId: 2 }, merchant);
     expect(state.walletRequests).toEqual([coordinatorId]);
     expect(state.sent[0]!.to).toBe(coordinator);
+    expect(state.sent[0]).toMatchObject({
+      gas: '0x2b0cc',
+      maxPriorityFeePerGas: '0x5',
+      maxFeePerGas: '0xcd',
+    });
     expect(
       decodeFunctionData({
         abi: abis.ICoordinator,
@@ -417,6 +425,7 @@ describe('real viem adapter over controlled JSON-RPC transport', () => {
       views[1]!.makerVault.toLowerCase(),
     );
     expect(state.sent[1]!.chainId).toBe('0xa');
+    expect(state.sent[1]).not.toHaveProperty('maxFeePerGas');
   });
   test('blocks wrong wallet network/account and unauthorized policy edits before sending', async () => {
     const { adapter, state } = harness();
@@ -425,7 +434,7 @@ describe('real viem adapter over controlled JSON-RPC transport', () => {
       'Wallet network switch required',
     );
     state.walletChain = coordinatorId;
-    state.walletAccounts = [maker];
+    state.walletAccounts = [maker, merchant];
     await expect(adapter.submit({ kind: 'pause' }, merchant)).rejects.toThrow(
       'Requested wallet account unavailable',
     );

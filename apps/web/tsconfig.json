@@ -1,5 +1,8 @@
 {
   "extends": "@reactive402/config-ts/base",
-  "compilerOptions": { "paths": { "@/*": ["./src/*"] } },
+  "compilerOptions": {
+    "paths": { "@/*": ["./src/*"] },
+    "types": ["node", "vite/client"]
+  },
   "include": ["src", "test", "vite.config.ts"]
 }

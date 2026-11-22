@@ -50,6 +50,11 @@ const readMethods = new Set([
   'eth_getLogs',
   'eth_getTransactionReceipt',
 ]);
+const lasnaEstimateMethods = new Set([
+  'eth_estimateGas',
+  'eth_feeHistory',
+  'eth_maxPriorityFeePerGas',
+]);
 
 function send(response: ServerResponse, status: number, body: unknown) {
   response.writeHead(status, {
@@ -109,7 +114,8 @@ async function handle(request: IncomingMessage, response: ServerResponse) {
     return;
   }
   const rpcChain = request.url?.match(/^\/rpc\/(\d+)$/);
-  const provider = providers.get(Number(rpcChain?.[1]));
+  const chainId = Number(rpcChain?.[1]);
+  const provider = providers.get(chainId);
   if (request.method !== 'POST' || !provider) {
     send(response, 404, { error: 'Fixture route unavailable' });
     return;
@@ -121,10 +127,12 @@ async function handle(request: IncomingMessage, response: ServerResponse) {
     params?: unknown[];
   };
   const envelope = { jsonrpc: '2.0', id: rpc.id ?? null };
+  const lasnaOnboarding = onboarding && chainId === fixture.lasna.chainId;
   if (
     !rpc.method ||
     (!readMethods.has(rpc.method) &&
-      !(onboarding && rpc.method === 'eth_sendTransaction'))
+      !(onboarding && rpc.method === 'eth_sendTransaction') &&
+      !(lasnaOnboarding && lasnaEstimateMethods.has(rpc.method)))
   ) {
     send(response, 200, {
       ...envelope,
@@ -133,14 +141,26 @@ async function handle(request: IncomingMessage, response: ServerResponse) {
     return;
   }
   try {
+    if (lasnaOnboarding && rpc.method === 'eth_maxPriorityFeePerGas') {
+      send(response, 200, { ...envelope, result: '0x0' });
+      return;
+    }
     if (rpc.method === 'eth_sendTransaction') {
       const [transaction] = (rpc.params ?? []) as [{ chainId: Hex }];
-      assert(Number(transaction?.chainId) === Number(rpcChain?.[1]));
+      assert(Number(transaction?.chainId) === chainId);
     }
     const result: unknown = await provider.request({
       method: rpc.method,
       params: rpc.params ?? [],
     });
+    if (lasnaOnboarding && rpc.method === 'eth_feeHistory') {
+      const history = result as { gasUsedRatio: number[] };
+      send(response, 200, {
+        ...envelope,
+        result: { ...history, reward: history.gasUsedRatio.map(() => []) },
+      });
+      return;
+    }
     send(response, 200, { ...envelope, result });
   } catch (error) {
     send(response, 200, {

@@ -196,6 +196,12 @@ From the repository root, start the web app and open [the testnet dashboard](htt
 pnpm --filter @reactive402/web dev --host 127.0.0.1 --port 5173
 ```
 
+The local dashboard uses each chain’s public RPC by default. To use private HTTPS endpoints, copy the root `.env.example` to `.env` if one does not already exist, set any of `REACTIVE_RPC`, `BASE_SEPOLIA_RPC`, `ETHEREUM_SEPOLIA_RPC` and `UNICHAIN_RPC`, then restart Vite. The local server reads those URLs and the injected wallet keeps its own network configuration.
+
+For Lasna transactions the dashboard sends the gas limit, priority fee and max fee with the signing request. Brave also requests fee history for its review screen. Empty Lasna reward rows can leave **Confirm** disabled even when Brave displays the supplied fee. [Brave review logic](https://github.com/brave/brave-core/blob/master/components/brave_wallet_ui/common/hooks/use-pending-transaction.ts#L616)
+
+If Brave leaves **Confirm** disabled, reject the old review, then edit **Reactive Lasna** (chain ID `5318007`) in Brave Wallet's network settings. Set the active RPC URL to `http://127.0.0.1:5173/api/brave-lasna-rpc`. Keep the dashboard server running while using this URL. Refresh the dashboard and retry **Register chain** as Operator. The loopback RPC reports that percentile history is unavailable when the upstream returns empty rows, so Brave uses its latest-block fallback. Brave still signs the transaction and submits the signed bytes through the loopback RPC. [Brave fee fallback](https://github.com/brave/brave-core/blob/master/components/brave_wallet/browser/eth_tx_manager.cc#L1150)
+
 On **Recovery**, inspect the operator wallet gas, contract native balance, fee reserve and provider debt on Lasna and each payment chain. Use **Top up reserve** if automation needs funding. If a provider reports debt, **Pay from wallet** sends a reserve deposit that pays debt first. **Pay from contract balance** spends existing native currency held by the coordinator or router and requires enough balance to cover the debt. Verify the selected target, amount, successful receipt and updated debt before continuing. [Reactive funding and debt mechanics](https://dev.reactive.network/economy)
 
 ### Onboard and seed the first Sweep

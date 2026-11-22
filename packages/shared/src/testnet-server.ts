@@ -12,15 +12,14 @@ export async function loadTestnetTreasury() {
     throw new Error(`Unknown testnet release ${release}`);
 
   const rpcUrls = new Map(
-    [
-      { ...testnetDeployment.coordinator, rpcEnv: 'REACTIVE_RPC' },
-      ...testnetDeployment.chains,
-    ].map(({ chainId, rpcEnv }) => {
-      const rpc = process.env[rpcEnv];
-      if (!rpc || URL.parse(rpc)?.protocol !== 'https:')
-        throw new Error(`Export an HTTPS URL as ${rpcEnv}`);
-      return [chainId, rpc];
-    }),
+    [testnetDeployment.coordinator, ...testnetDeployment.chains].map(
+      ({ chainId, rpcEnv }) => {
+        const rpc = process.env[rpcEnv];
+        if (!rpc || URL.parse(rpc)?.protocol !== 'https:')
+          throw new Error(`Export an HTTPS URL as ${rpcEnv}`);
+        return [chainId, rpc];
+      },
+    ),
   );
   const clients = createTestnetClients(rpcUrls);
   const chains = await readTestnetPaymentMetadata(clients);
