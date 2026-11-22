@@ -8,6 +8,28 @@ The x402scan screenshot supplied on 2026-11-22 shows 6.66M transactions, $1.75M 
 
 “Past 30 Days” appears alongside Featured Services. Confirm the period for each panel, which networks and assets are included, and how x402scan counts transactions, buyers and sellers before using these figures for forecasts. Base and Solana appear in the screenshot. A network badge does not establish a merchant’s preferred payout chain. The screenshot leaves the payment-size distribution, eligible USDC volume and merchant demand for consolidation open.
 
+## Circle replenishment benchmark
+
+On 2026-11-22, Circle’s production fee API quoted **Unichain → Base** (domains 10 → 6) at **2 bps for Fast** and **0 bps for Standard**. With forwarding enabled, both returned 53,314 / 53,706 / 55,135 atomic USDC for the low / medium / high forwarding fee. The table applies the medium quote to two batch sizes. Source gas is additional. [Circle route API, live values](https://iris-api.circle.com/v2/burn/USDC/fees/10/6?forward=true) · [Circle fee definitions](https://developers.circle.com/cctp/concepts/fees)
+
+| USDC moved | Fast + forwarding | Standard + forwarding |
+| ---------: | ----------------: | --------------------: |
+|         10 | 0.055706 USDC (55.706 bps) | 0.053706 USDC (53.706 bps) |
+|        100 | 0.073706 USDC (7.3706 bps) | 0.053706 USDC (5.3706 bps) |
+
+At the 10 USDC testnet lot size, the quoted forwarding fee alone exceeds the financial model’s illustrative 50 bps treasury ceiling. Pooling could spread that fee across several fills if merchants’ deadlines and available inventory allow a larger replenishment. For a fair comparison, price the residual transfer after opposite flows, include source gas and any destination mint gas paid directly, and measure until the USDC is spendable. Circle’s average Unichain attestation times are about 8 seconds for Fast and 15–19 minutes for Standard. Destination minting follows attestation. Obtain a separate quote for Base → Unichain. [Financial model](../financial-model.md) · [Circle attestation timing](https://developers.circle.com/cctp/concepts/finality-and-block-confirmations)
+
+## Merchant demand and acceptance benchmarks
+
+- **Screened settlement volume.** For the 30 days through 2026-11-21, Agent GDP reports $37,396 on Solana and $33,486 on Polygon, totaling $70,882 under its seller screen. Its coverage omits Unichain and Celo. BlockRun and Venice appear on both Solana and Base and are interview leads. Each leaderboard entry represents an address on one chain. Establish Base–Unichain demand by pairing a merchant’s dated receipts with its preferred payout chain, retained balance, deadline and actual treasury transfers. The research report’s $45k–$80k monthly Base relocation estimate assumes payout preferences, and its under-$50 monthly Unichain figure lacks a reproducible chain-specific export. [Agent GDP chain data](https://agentgdp.io/chains) · [Seller leaderboard](https://agentgdp.io/sellers)
+- **Published acceptance price.** As checked on 2026-11-22, Coinbase CDP charges $0.001 per successful settlement after the first 1,000 monthly transactions. That marginal fee covers settlement gas and consumes 50%, 10% and 5% of $0.002, $0.01 and $0.02 tickets respectively. At $0.02 it uses the full modeled 5% combined fee budget before treasury work. Reactive402’s own acceptance cost still requires a facilitator receipt and an observation charge. [Coinbase billing and gas FAQ](https://docs.cdp.coinbase.com/x402/support/faq)
+
+### Limits of the supplied research
+
+The SolPilled dataset quotes Base or Ethereum **to Solana** and reports estimated fill times. Using it for Solana → Base reverses the route. The report also applies a roughly $0.013 quote for a $100 Across transfer to individual purchases below its stated $0.50 route minimum. Its aggregate bridge-spend calculation gives $15–$85 per month, although its stated $45k–$95k at 0.6–4.4 bps yields $2.70–$41.80. Use direction- and size-matched quotes when comparing merchant options. [SolPilled quote methodology](https://solpilled.com/data/costs-bridge/)
+
+Bitquery measured $59,295 in fees at one Base checkout processor in **August 2026**. Its $2.59B five-chain transfer total for the same month includes bridge activity. Combining those figures with November facilitator activity and estimated bridge fees cannot establish the report’s ecosystem-wide spending ratio. [Bitquery original audit](https://bitquery.io/investigations/x402-ai-agent-payments-audit)
+
 ## Open measurements and decisions
 
 | Question                                                    | Evidence to collect                                                                                                                                                                                                                                                                                      | Decision it informs                                                                                              |
