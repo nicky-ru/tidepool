@@ -2,6 +2,8 @@
 
 Prepared 2026-11-16, Asia/Ulaanbaatar. Scope: Reactive402 v0.1. This bundle consolidates the user's decisions; earlier pasted proposals are not additional requirements.
 
+For the v0.2 local migration sprint, start with the [pooled treasury builder handoff](v0.2/README.md).
+
 ## Read order
 
 1. Root `AGENTS.md`.

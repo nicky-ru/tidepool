@@ -47,3 +47,7 @@ Lasna wallet actions estimate the exact call and pass the gas limit, the larger 
 - Local PASS based on `baa6747`. Vitest passed 56 tests and the targeted Playwright Chromium suite passed 2 tests. The browser regression checks the exact estimate and explicit signing fields, and records zero signing requests on estimate failure. The loopback RPC tests cover Brave's fallback response and signed transaction relay. The web build, typecheck and changed-file ESLint passed.
 - Public testnet preflight PASS on `testnet-001`. The registry was empty, the Operator held `0.432246699996322467` lREACT, the exact registration estimated at 176,332 gas, and the Unichain merchant vault held 9,990,000 atomic USDC. The public endpoint returned empty percentile rows, and the loopback endpoint returned Brave's fallback code `-32601`.
 - Reactive Lasna reported a `ChainAdmitted` event for Unichain Sepolia and the coordinator moved to `INITIALIZING`. The operator confirmed that the Brave retry succeeded and the dashboard reached the expected `READY` state with a 9.99 USDC coordinator balance. [Registration transaction](https://lasna.reactscan.net/tx/0x54e41eea818db834ac064528beede61bf9c7c577562048f5481a617cff014c99)
+
+## v0.2 migration handoff
+
+Prepared the [local migration instructions](v0.2/README.md) and [living research register](v0.2/open-questions.md). Implementation and v0.2 verification are pending.

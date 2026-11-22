@@ -1,0 +1,19 @@
+# 3. Inventory signals, treasury policy and x402 services
+
+A shortage of Base USDC makes a Unichain-to-Base payout expensive. A Base-to-Unichain fill supplies Base and can earn a better quote. A merchant keeping receipts on the chain where it was paid avoids a future payout demand. Only a transfer into the pool adds inventory there.
+
+## Merchant authority and quotes
+
+- Give each merchant control over accepted payment chains and a separate treasury mandate. Bind permitted destinations in preference order, source operating floors, accumulation threshold, gross lot, minimum received or maximum total fee, and policy revision. A strict merchant supplies one destination. Flexibility is opt-in and applies only to future intents.
+- Derive a directional signal from authenticated free inventory by chain versus configured target bands. Use distinct entry and exit bands and publish revision and freshness. Quote within published fee bounds using expected automation, directional scarcity and LP compensation. Use integer rounding with the merchant limit rechecked after rounding. Reject stale inputs, exhausted native reserves or insufficient free liquidity for new fills.
+- On a qualifying balance or inventory change, compare only authorized destinations; include retaining local receipts where permitted. Choose the highest eligible net proceeds, resolving ties by merchant preference. Avoid pointless fills when keeping receipts locally meets the policy. Reserve actual inventory before commit. Bind amount, destination, fee split, expiry and policy revision to the quote. Surface the reason when no quote qualifies. Deduplicate event-triggered work and prevent busy retries on unchanged conditions.
+- Quote participant-initiated corrective transfers in the inventory-improving direction with the same bounds, authentication and settlement guarantees. The participant supplies scarce-chain funds and receives excess-chain USDC. Their external sourcing costs belong to them. LP deposits mint ownership and require their own accounting. Count these operations separately.
+
+## Service integration and economics
+
+- Scope endpoint configuration, exported x402 options, payTo addresses and service accounting to the authenticated merchant. Check chain readiness and configuration freshness. Honor already-settled purchases through policy changes and treasury pauses. Buyers see the merchant's ordinary payment options and existing prices. No buyer rebate or change of signing chain without consent.
+- Publish read models for current inventory, quote inputs, LP positions, merchant policy, intents and per-chain fee reserves. Include units, chain, observation position and timestamps. Indexers must rebuild from authenticated events and reconcile after restart. A browser or in-memory cron must never be the sole driver of treasury work.
+- Account separately for facilitator sponsorship, ordinary reactions, incremental callbacks, failures, manual recovery and overhead. Settle the bound operator share once. Show uncovered acceptance costs or subscription revenue separately in scenario reports; a hypothetical subscription is not collected revenue. USDC earnings require conversion to native assets to fund callbacks.
+- Compare matched opposite flows with persistent imbalance. Charge external replenishment only when performed, and use average capital supplied and time to measure the opportunity cost of idle liquidity. At 1,000 USDC gross one way and 800 the other, the pre-fee net shift is 200, while peak funding need depends on order. Report operator and LP margin separately under each ordering.
+
+Exit with a restartable local demo of two merchants, one strict and one flexible. Change direction under scarcity, cross back through the exit band, reject an expired quote, and show a paid purchase succeeding while treasury is unavailable.
