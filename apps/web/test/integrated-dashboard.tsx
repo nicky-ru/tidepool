@@ -1,11 +1,13 @@
 import { createRoot } from 'react-dom/client';
-import { createPublicClient, http } from 'viem';
+import { createPublicClient, defineChain, http } from 'viem';
 import {
   createViemTreasuryAdapter,
   type Address,
   type StaticChainMetadata,
+  type TreasuryAdapter,
 } from '@reactive402/shared';
 import { Dashboard } from '../src/App.js';
+import { InjectedDashboard } from '../src/InjectedDashboard.js';
 import '../src/styles.css';
 
 type Deployment = {
@@ -21,19 +23,24 @@ async function mount() {
     if (!response.ok)
       throw new Error(`Deployment request failed (${response.status})`);
     const { coordinator, chains } = (await response.json()) as Deployment;
-    const clients = new Map(
-      [coordinator, ...chains].map(({ chainId }) => [
-        chainId,
-        createPublicClient({
-          transport: http(
-            new URL(`/__integration/rpc/${chainId}`, window.location.origin)
-              .href,
-            { retryCount: 0 },
-          ),
-        }),
-      ]),
+    const networks = new Map(
+      [coordinator, ...chains].map(({ chainId }) => {
+        const network = defineChain({
+          id: chainId,
+          name: `Local chain ${chainId}`,
+          nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+          rpcUrls: {
+            default: {
+              http: [
+                new URL(`/__integration/rpc/${chainId}`, location.origin).href,
+              ],
+            },
+          },
+        });
+        return [chainId, network];
+      }),
     );
-    const adapter = createViemTreasuryAdapter({
+    const options = {
       coordinator: {
         ...coordinator,
         startBlock: BigInt(coordinator.startBlock),
@@ -42,10 +49,34 @@ async function mount() {
         ...chain,
         startBlock: BigInt(chain.startBlock),
       })),
-      clients,
-      wallet: async () => {
-        throw new Error('The local dashboard integration is read-only');
-      },
+      clients: new Map(
+        [...networks].map(([id, chain]) => [
+          id,
+          createPublicClient({
+            chain,
+            transport: http(undefined, { retryCount: 0 }),
+          }),
+        ]),
+      ),
+    };
+    if (new URLSearchParams(location.search).has('onboarding')) {
+      root.render(
+        <InjectedDashboard
+          environmentLabel="Local Hardhat onboarding"
+          networks={networks}
+          createAdapter={(wallet, walletAccount): TreasuryAdapter =>
+            createViemTreasuryAdapter({ ...options, wallet, walletAccount })
+          }
+        />,
+      );
+      return;
+    }
+    const adapter = createViemTreasuryAdapter({
+      ...options,
+      wallet: () =>
+        Promise.reject(
+          new Error('The local dashboard integration is read-only'),
+        ),
     });
     root.render(
       <Dashboard

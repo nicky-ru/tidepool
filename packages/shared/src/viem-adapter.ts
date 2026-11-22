@@ -1,5 +1,6 @@
 import {
   encodeFunctionData,
+  erc20Abi,
   getAbiItem,
   isAddress,
   numberToHex,
@@ -17,6 +18,7 @@ import {
   validatePolicy,
   type ChainBalances,
   type ChainConfig,
+  type FundingBalances,
   type LegStateName,
   type MatchState,
   type MatchView,
@@ -29,7 +31,7 @@ import {
   type TreasurySnapshot,
 } from './protocol.js';
 
-/** Verified static metadata. Custody/deployment identities come from coordinator reads. */
+/** Verified network metadata with an optional release router for onboarding. */
 export type StaticChainMetadata = Pick<
   ChainConfig,
   | 'chainId'
@@ -42,13 +44,14 @@ export type StaticChainMetadata = Pick<
   | 'callbackProxy'
   | 'explorer'
   | 'startBlock'
->;
+> & { router?: Address };
 export interface ViemTreasuryAdapterOptions {
   coordinator: { chainId: number; address: Address; startBlock: bigint };
   chains: readonly StaticChainMetadata[];
   clients: ReadonlyMap<number, PublicClient>;
   /** Invoked only for an explicit submit. Must select the requested wallet network. */
   wallet: (chainId: number, account: Address) => Promise<WalletClient>;
+  walletAccount?: () => Address | undefined;
   now?: () => number;
   historyBlockSpan?: bigint;
   feeReader?: (
@@ -149,7 +152,7 @@ function matchView(id: Hex, stored: StoredMatch, timestamp: bigint): MatchView {
 /** No RPC, wallet discovery, or transaction work occurs until a method is called. */
 export function createViemTreasuryAdapter(
   options: ViemTreasuryAdapterOptions,
-): TreasuryAdapter {
+): TreasuryAdapter & { readConfiguration(): Promise<TreasuryConfig> } {
   requireAddress(options.coordinator.address, 'coordinator');
   const coordinatorId = chainNumber(BigInt(options.coordinator.chainId));
   if (options.coordinator.startBlock < 0n)
@@ -171,6 +174,7 @@ export function createViemTreasuryAdapter(
       throw new Error('Invalid static chain metadata');
     requireAddress(chain.token, 'canonical token');
     requireAddress(chain.callbackProxy, 'callback proxy');
+    if (chain.router) requireAddress(chain.router, 'deployed router');
   }
   const now = options.now ?? Date.now;
   const span = options.historyBlockSpan ?? 1_000n;
@@ -227,6 +231,8 @@ export function createViemTreasuryAdapter(
       if (!chain || !equalAddress(chain.token, view.token))
         throw new Error('Canonical token metadata mismatch');
       requireAddress(view.router, 'registered router');
+      if (chain.router && !equalAddress(chain.router, view.router))
+        throw new Error('Registered router differs from the release manifest');
       const status = enumValue(readiness, view.readiness, 'readiness');
       if (status === 'READY') {
         requireAddress(view.merchantVault, 'merchant vault');
@@ -271,6 +277,90 @@ export function createViemTreasuryAdapter(
       timestamp: block.timestamp,
     };
   }
+  function unregisteredRoutes(ctx: Context): ChainConfig[] {
+    const registered = new Set(ctx.config.chains.map((chain) => chain.chainId));
+    return options.chains.flatMap((chain): ChainConfig[] => {
+      if (!chain.router || registered.has(chain.chainId)) return [];
+      return [
+        {
+          ...chain,
+          router: chain.router,
+          merchantVault: zeroAddress,
+          makerVault: zeroAddress,
+          readiness: 'UNREGISTERED',
+          acceptedForPayments: false,
+          enabledForSweep: false,
+        },
+      ];
+    });
+  }
+  function localVaults(
+    client: PublicClient,
+    router: Address,
+    blockNumber: bigint,
+  ) {
+    const base = { address: router, abi: abis.Router, blockNumber } as const;
+    return Promise.all([
+      client.readContract({ ...base, functionName: 'merchantVault' }),
+      client.readContract({ ...base, functionName: 'makerVault' }),
+    ]);
+  }
+  function fundingStatus(
+    chainId: number,
+    target: Address,
+    client: PublicClient,
+    blockNumber: bigint,
+  ) {
+    return options.feeReader
+      ? options.feeReader(chainId, target, client, blockNumber)
+      : client
+          .readContract({
+            address: target,
+            abi: abis.IFunding,
+            functionName: 'fundingStatus',
+            blockNumber,
+          })
+          .then(([nativeBalance, reserve, debt]) => ({
+            nativeBalance,
+            reserve,
+            debt,
+          }));
+  }
+  async function readFunding(
+    chainId: number,
+    target: Address,
+    client: PublicClient,
+    blockNumber: bigint,
+    account?: Address,
+  ): Promise<FundingBalances> {
+    const [native, funding, wallet] = await Promise.allSettled([
+      client.getBalance({ address: target, blockNumber }),
+      fundingStatus(chainId, target, client, blockNumber),
+      account && client.getBalance({ address: account, blockNumber }),
+    ]);
+    return {
+      native:
+        native.status === 'fulfilled'
+          ? known(native.value)
+          : unavailable('Contract native balance unavailable'),
+      feeReserve:
+        funding.status === 'fulfilled'
+          ? known(funding.value.reserve)
+          : unavailable('Provider reserve unavailable'),
+      debt:
+        funding.status === 'fulfilled'
+          ? known(funding.value.debt)
+          : unavailable('Provider debt unavailable'),
+      ...(account
+        ? {
+            walletNative:
+              wallet.status === 'fulfilled' && wallet.value !== undefined
+                ? known(wallet.value)
+                : unavailable('Wallet native balance unavailable'),
+          }
+        : {}),
+    };
+  }
   async function readMatch(id: Hex, ctx: Context): Promise<MatchView> {
     const client = clientFor(coordinatorId);
     const stored = await client.readContract({
@@ -282,21 +372,25 @@ export function createViemTreasuryAdapter(
     });
     return matchView(id, stored, ctx.timestamp);
   }
-  async function readBalances(view: ChainView): Promise<ChainBalances> {
-    const chainId = chainNumber(view.chainId);
+  async function readBalances(
+    chain: ChainConfig,
+    view: ChainView | undefined,
+    account?: Address,
+  ): Promise<ChainBalances> {
+    const { chainId } = chain;
     const result: ChainBalances = {
       chainId,
       merchant: unavailable('Vault inventory not read'),
       maker: unavailable('Vault inventory not read'),
       // Coordinator-known locks are distinct from locally read actual reservations.
-      merchantReserved: view.merchantReserved,
-      makerReserved: view.makerReserved,
+      merchantReserved: view?.merchantReserved ?? 0n,
+      makerReserved: view?.makerReserved ?? 0n,
       observedMerchant:
-        view.readiness >= 3
+        view && view.readiness >= 3
           ? known(view.merchantBalance)
           : { kind: 'pending', reason: 'Accounting baseline not initialized' },
       observedMaker:
-        view.readiness >= 3
+        view && view.readiness >= 3
           ? known(view.makerBalance)
           : { kind: 'pending', reason: 'Accounting baseline not initialized' },
       actualMerchantReserved: unavailable('Vault reservation not read'),
@@ -304,6 +398,14 @@ export function createViemTreasuryAdapter(
       native: unavailable('Router native balance unavailable'),
       feeReserve: unavailable('Provider reserve unavailable'),
       debt: unavailable('Provider debt unavailable'),
+      ...(account
+        ? {
+            walletNative: unavailable<bigint>(
+              'Wallet native balance unavailable',
+            ),
+            walletUsdc: unavailable<bigint>('Wallet USDC balance unavailable'),
+          }
+        : {}),
     };
     let client: PublicClient;
     let blockNumber: bigint;
@@ -312,6 +414,18 @@ export function createViemTreasuryAdapter(
       blockNumber = await client.getBlockNumber({ cacheTime: 0 });
     } catch {
       return result;
+    }
+    let vaultsRead = true;
+    if (metadata.get(chainId)?.router && chain.readiness !== 'READY') {
+      try {
+        [chain.merchantVault, chain.makerVault] = await localVaults(
+          client,
+          chain.router,
+          blockNumber,
+        );
+      } catch {
+        vaultsRead = false;
+      }
     }
     async function vault(address: Address) {
       if (equalAddress(address, zeroAddress)) return null;
@@ -331,30 +445,23 @@ export function createViemTreasuryAdapter(
       ]);
       return { total: free + reserved, reserved };
     }
-    const reads = await Promise.allSettled([
-      vault(view.merchantVault),
-      vault(view.makerVault),
-      client.getBalance({ address: view.router, blockNumber }),
-      options.feeReader
-        ? options.feeReader(chainId, view.router, client, blockNumber)
-        : client
-            .readContract({
-              address: view.router,
-              abi: abis.IFunding,
-              functionName: 'fundingStatus',
-              blockNumber,
-            })
-            .then(([nativeBalance, reserve, debt]) => ({
-              nativeBalance,
-              reserve,
-              debt,
-            })),
+    const [merchant, maker, funding, walletUsdc] = await Promise.allSettled([
+      vault(chain.merchantVault),
+      vault(chain.makerVault),
+      readFunding(chainId, chain.router, client, blockNumber, account),
+      account &&
+        client.readContract({
+          address: chain.token,
+          abi: erc20Abi,
+          functionName: 'balanceOf',
+          args: [account],
+          blockNumber,
+        }),
     ]);
-    const [merchant, maker, native, funding] = reads;
     if (merchant.status === 'fulfilled' && merchant.value) {
       result.merchant = known(merchant.value.total);
       result.actualMerchantReserved = known(merchant.value.reserved);
-    } else if (equalAddress(view.merchantVault, zeroAddress)) {
+    } else if (vaultsRead && equalAddress(chain.merchantVault, zeroAddress)) {
       result.merchant = {
         kind: 'pending',
         reason: 'Merchant vault not created',
@@ -367,18 +474,16 @@ export function createViemTreasuryAdapter(
     if (maker.status === 'fulfilled' && maker.value) {
       result.maker = known(maker.value.total);
       result.actualMakerReserved = known(maker.value.reserved);
-    } else if (equalAddress(view.makerVault, zeroAddress)) {
+    } else if (vaultsRead && equalAddress(chain.makerVault, zeroAddress)) {
       result.maker = { kind: 'pending', reason: 'Maker vault not created' };
       result.actualMakerReserved = {
         kind: 'pending',
         reason: 'Maker vault not created',
       };
     }
-    if (native.status === 'fulfilled') result.native = known(native.value);
-    if (funding.status === 'fulfilled') {
-      result.feeReserve = known(funding.value.reserve);
-      result.debt = known(funding.value.debt);
-    }
+    if (funding.status === 'fulfilled') Object.assign(result, funding.value);
+    if (walletUsdc.status === 'fulfilled' && walletUsdc.value !== undefined)
+      result.walletUsdc = known(walletUsdc.value);
     return result;
   }
   function encodeCursor(block: bigint, logIndex = 0n): number {
@@ -452,12 +557,28 @@ export function createViemTreasuryAdapter(
     return { items, next };
   }
   async function read(): Promise<TreasurySnapshot> {
+    const walletAccount = options.walletAccount?.();
     const ctx = await context();
-    const [balances, current] = await Promise.all([
-      Promise.all(ctx.views.map(readBalances)),
+    const chains = [
+      ...ctx.config.chains.map((chain) => ({ ...chain })),
+      ...unregisteredRoutes(ctx),
+    ];
+    const [balances, current, coordinatorFunding] = await Promise.all([
+      Promise.all(
+        chains.map((chain, index) =>
+          readBalances(chain, ctx.views[index], walletAccount),
+        ),
+      ),
       ctx.active === zeroHash
         ? Promise.resolve(null)
         : readMatch(ctx.active, ctx),
+      readFunding(
+        coordinatorId,
+        options.coordinator.address,
+        clientFor(coordinatorId),
+        ctx.blockNumber,
+        walletAccount,
+      ),
     ]);
     const recentStart =
       ctx.blockNumber >= span ? ctx.blockNumber - span + 1n : 0n;
@@ -477,8 +598,10 @@ export function createViemTreasuryAdapter(
       // Keep treasury/configuration available while explicitly marking the failed section.
     }
     return {
-      config: ctx.config,
+      config: { ...ctx.config, chains },
       balances,
+      coordinatorFunding,
+      ...(walletAccount ? { walletAccount } : {}),
       current,
       history,
       historyStatus,
@@ -494,16 +617,30 @@ export function createViemTreasuryAdapter(
     const config = ctx.config;
     const merchant = equalAddress(account, config.merchant);
     const maker = equalAddress(account, config.maker);
-    const participant =
-      merchant || maker || equalAddress(account, config.operator);
+    const operator = equalAddress(account, config.operator);
+    if (!merchant && !maker && !operator)
+      throw new Error('Admitted participant required');
     const localChain =
       'chainId' in action
-        ? config.chains.find((chain) => chain.chainId === action.chainId)
+        ? [...config.chains, ...unregisteredRoutes(ctx)].find(
+            (chain) => chain.chainId === action.chainId,
+          )
         : undefined;
     let chainId = coordinatorId;
     let to = options.coordinator.address;
     let data: Hex;
     let value = 0n;
+    let fundingAmount: bigint | undefined;
+    async function ownerVaults(chain: ChainConfig) {
+      if (!metadata.get(chain.chainId)?.router)
+        return [chain.merchantVault, chain.makerVault] as const;
+      const client = await checkedClient(chain.chainId);
+      return localVaults(
+        client,
+        chain.router,
+        await client.getBlockNumber({ cacheTime: 0 }),
+      );
+    }
     if (action.kind === 'fundFees') {
       if (action.chainId !== coordinatorId && !localChain)
         throw new Error('Unknown chain');
@@ -512,13 +649,38 @@ export function createViemTreasuryAdapter(
       chainId = action.chainId;
       to = localChain?.router ?? options.coordinator.address;
       value = action.amount;
+      fundingAmount = value;
       data = encodeFunctionData({
         abi: abis.IFunding,
         functionName: 'fundReserve',
       });
     } else {
-      if (!participant) throw new Error('Admitted participant required');
       switch (action.kind) {
+        case 'registerChain': {
+          if (
+            !operator ||
+            !localChain ||
+            localChain.readiness !== 'UNREGISTERED' ||
+            !config.paused ||
+            ctx.active !== zeroHash
+          )
+            throw new Error(
+              'Only the operator can register an unregistered deployment while Sweep is paused and idle',
+            );
+          const [merchantVault, makerVault] = await ownerVaults(localChain);
+          requireAddress(merchantVault, 'local merchant vault');
+          requireAddress(makerVault, 'local maker vault');
+          data = encodeFunctionData({
+            abi: abis.ICoordinator,
+            functionName: 'registerChain',
+            args: [
+              BigInt(localChain.chainId),
+              localChain.router,
+              localChain.token,
+            ],
+          });
+          break;
+        }
         case 'pause':
         case 'resume':
           if (!merchant) throw new Error('Merchant required');
@@ -556,7 +718,8 @@ export function createViemTreasuryAdapter(
           break;
         }
         case 'reconcile':
-          if (!localChain) throw new Error('Unknown chain');
+          if (!localChain || localChain.readiness === 'UNREGISTERED')
+            throw new Error('Reconciliation requires a registered chain');
           data = encodeFunctionData({
             abi: abis.ICoordinator,
             functionName: 'reconcile',
@@ -585,25 +748,40 @@ export function createViemTreasuryAdapter(
             functionName: action.kind,
           });
           break;
-        case 'coverDebt':
-          if (action.chainId === coordinatorId)
-            data = encodeFunctionData({
-              abi: abis.ICoordinator,
-              functionName: 'coverDebt',
-            });
-          else {
-            if (!localChain) throw new Error('Unknown chain');
-            chainId = action.chainId;
-            to = localChain.router;
-            data = encodeFunctionData({
-              abi: abis.IRouter,
-              functionName: 'coverDebt',
-            });
-          }
+        case 'coverDebt': {
+          if (action.chainId !== coordinatorId && !localChain)
+            throw new Error('Unknown chain');
+          chainId = action.chainId;
+          to = localChain?.router ?? options.coordinator.address;
+          const client = await checkedClient(chainId);
+          const block = await client.getBlockNumber({ cacheTime: 0 });
+          const { nativeBalance, debt } = await fundingStatus(
+            chainId,
+            to,
+            client,
+            block,
+          );
+          if (debt === 0n || nativeBalance < debt)
+            throw new Error(
+              'Contract balance must cover a positive outstanding debt',
+            );
+          fundingAmount = debt;
+          data = encodeFunctionData({
+            abi: abis.IRouter,
+            functionName: 'coverDebt',
+          });
           break;
-        case 'createVault':
+        }
+        case 'createVault': {
           if (!localChain || (!merchant && !maker))
             throw new Error('Vault owner and known chain required');
+          if (metadata.get(localChain.chainId)?.router) {
+            const [merchantVault, makerVault] = await ownerVaults(localChain);
+            if (
+              !equalAddress(merchant ? merchantVault : makerVault, zeroAddress)
+            )
+              throw new Error('This wallet already has a vault on this chain');
+          }
           chainId = action.chainId;
           to = localChain.router;
           data = encodeFunctionData({
@@ -611,6 +789,40 @@ export function createViemTreasuryAdapter(
             functionName: 'createVault',
           });
           break;
+        }
+        case 'deposit':
+        case 'withdraw': {
+          if (
+            !localChain ||
+            (!merchant && !maker) ||
+            action.amount <= 0n ||
+            action.amount >= 2n ** 256n
+          )
+            throw new Error(
+              'Vault owner and positive amount within uint256 required',
+            );
+          const [merchantVault, makerVault] = await ownerVaults(localChain);
+          const vault = merchant ? merchantVault : makerVault;
+          requireAddress(vault, 'owner vault');
+          chainId = action.chainId;
+          if (action.kind === 'deposit') {
+            to = localChain.token;
+            data = encodeFunctionData({
+              abi: erc20Abi,
+              functionName: 'transfer',
+              args: [vault, action.amount],
+            });
+          } else {
+            requireAddress(action.recipient, 'withdrawal recipient');
+            to = vault;
+            data = encodeFunctionData({
+              abi: abis.IVault,
+              functionName: 'withdraw',
+              args: [action.recipient, action.amount],
+            });
+          }
+          break;
+        }
         case 'claim':
           if (!localChain) throw new Error('Unknown chain');
           chainId = action.chainId;
@@ -619,18 +831,6 @@ export function createViemTreasuryAdapter(
             abi: abis.IRouter,
             functionName: 'claim',
             args: [action.matchId],
-          });
-          break;
-        case 'withdraw':
-          if (!localChain || (!merchant && !maker) || action.amount <= 0n)
-            throw new Error('Vault owner and positive withdrawal required');
-          requireAddress(action.recipient, 'withdrawal recipient');
-          chainId = action.chainId;
-          to = merchant ? localChain.merchantVault : localChain.makerVault;
-          data = encodeFunctionData({
-            abi: abis.IVault,
-            functionName: 'withdraw',
-            args: [action.recipient, action.amount],
           });
           break;
       }
@@ -651,10 +851,16 @@ export function createViemTreasuryAdapter(
       method: 'eth_sendTransaction',
       params: [request],
     });
-    return { chainId, hash };
+    return {
+      chainId,
+      hash,
+      target: to,
+      ...(fundingAmount === undefined ? {} : { amount: fundingAmount }),
+    };
   }
   return {
     read,
+    readConfiguration: async () => (await context()).config,
     submit,
     history: async (cursor, limit) =>
       historyPage(cursor, limit, await context()),

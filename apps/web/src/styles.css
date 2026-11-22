@@ -147,6 +147,12 @@
   .alert {
     @apply flex items-center gap-2 rounded-lg border bg-card px-3 py-2 text-sm;
   }
+  .receipt {
+    @apply flex-wrap;
+  }
+  .faucet-link {
+    @apply text-primary underline-offset-4 hover:underline;
+  }
   .mode-banner svg {
     @apply size-4 shrink-0 text-primary;
   }
@@ -280,6 +286,9 @@
   .withdrawal-form label,
   .form-grid label {
     @apply grid min-w-0 content-start gap-1.5 text-sm font-medium;
+  }
+  .funding-target {
+    @apply grid content-start gap-1;
   }
   .form-note {
     @apply mt-1 lg:col-span-full;

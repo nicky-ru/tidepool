@@ -1,0 +1,42 @@
+{
+  "release": "testnet-001",
+  "operator": "0xc5105A00dabd62DeeF03db53B5946eE05ac38A7d",
+  "merchant": "0x3b829cDbc28af09FBB0477802DF60Bcbdf389d53",
+  "maker": "0x674a1652788744509a2BD84AAfc4CF88d45ff14f",
+  "coordinatorChainId": 5318007,
+  "coordinator": "0x2A88611c75A2921f6300e1598AD94ed14078Ea0F",
+  "coordinatorStartBlock": "8901454",
+  "coordinatorTransactionHash": "0x0ccf5aa76cfd25a937cd502a59466272ed52a9801a6baeb244286835e5e97d89",
+  "chains": [
+    {
+      "chainId": 84532,
+      "name": "Base Sepolia",
+      "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      "callbackProxy": "0x476F44b11F5C942c58f4c8E3d0300E5710743585",
+      "rpcEnv": "BASE_SEPOLIA_RPC",
+      "router": "0x2A88611c75A2921f6300e1598AD94ed14078Ea0F",
+      "startBlock": "61758046",
+      "transactionHash": "0xa495f8b6138eeabeac67b876e7887cd818224d57c20454b7070300640fea1cf7"
+    },
+    {
+      "chainId": 11155111,
+      "name": "Ethereum Sepolia",
+      "token": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
+      "callbackProxy": "0xAa14d9Cd0f788Ca23d11805986C1d8bd035D23b4",
+      "rpcEnv": "ETHEREUM_SEPOLIA_RPC",
+      "router": "0x2A88611c75A2921f6300e1598AD94ed14078Ea0F",
+      "startBlock": "12182590",
+      "transactionHash": "0x262e3798b602519f90574a3be5d45375ff4073c3526b2ce6065581f0b567051d"
+    },
+    {
+      "chainId": 1301,
+      "name": "Unichain Sepolia",
+      "token": "0x31d0220469e10c4E71834a79b1f276d740d3768F",
+      "callbackProxy": "0x775c9B990ADe401060B78D0e98684eEf8d2466C1",
+      "rpcEnv": "UNICHAIN_RPC",
+      "router": "0x2A88611c75A2921f6300e1598AD94ed14078Ea0F",
+      "startBlock": "68421117",
+      "transactionHash": "0x8159964a4c7bbf080170a9d400fc8b16853ec910480e862ec3ea20b7b2a57e59"
+    }
+  ]
+}

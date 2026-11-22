@@ -11,6 +11,7 @@ import { abis } from './abis.js';
 export type { Address, Hex } from 'viem';
 export const SPREAD = 50_000n;
 export const MIN_LOT = 5_000_000n;
+export const PURCHASE_AMOUNT = 10_000n;
 export const CONFIG_MAX_AGE_MS = 30_000;
 export const LegState = {
   UNKNOWN: 0,
@@ -64,7 +65,14 @@ export interface TreasuryConfig {
   coordinatorChainId: number;
   chains: ChainConfig[];
 }
-export interface ChainBalances {
+export interface FundingBalances {
+  native: Observed<bigint>;
+  feeReserve: Observed<bigint>;
+  debt: Observed<bigint>;
+  walletNative?: Observed<bigint>;
+}
+export interface ChainBalances extends FundingBalances {
+  walletUsdc?: Observed<bigint>;
   actualMakerReserved?: Observed<bigint>;
   actualMerchantReserved?: Observed<bigint>;
   observedMerchant?: Observed<bigint>;
@@ -74,9 +82,6 @@ export interface ChainBalances {
   maker: Observed<bigint>;
   merchantReserved: bigint;
   makerReserved: bigint;
-  native: Observed<bigint>;
-  feeReserve: Observed<bigint>;
-  debt: Observed<bigint>;
 }
 export interface MatchTerms {
   coordinatorChainId: bigint;
@@ -109,6 +114,8 @@ export interface MatchView {
   transactions: { chainId: number; hash: Hex; phase: string }[];
 }
 export interface TreasurySnapshot {
+  coordinatorFunding?: FundingBalances;
+  walletAccount?: Address;
   historyStatus?: Observed<'recent-window'>;
   config: TreasuryConfig;
   balances: ChainBalances[];
@@ -117,10 +124,11 @@ export interface TreasurySnapshot {
   mode: 'simulation' | 'live';
 }
 export type TreasuryAction =
-  | { kind: 'createVault'; chainId: number }
+  | { kind: 'createVault' | 'registerChain'; chainId: number }
   | { kind: 'pause' | 'resume' | 'expire' | 'retryDecision' | 'requestStatus' }
   | { kind: 'reconcile' | 'coverDebt'; chainId: number }
   | { kind: 'fundFees'; chainId: number; amount: bigint }
+  | { kind: 'deposit'; chainId: number; amount: bigint }
   | { kind: 'claim'; chainId: number; matchId: Hex }
   | { kind: 'withdraw'; chainId: number; recipient: Address; amount: bigint }
   | {
@@ -134,6 +142,8 @@ export type TreasuryAction =
 export interface TransactionRef {
   chainId: number;
   hash: Hex;
+  target?: Address;
+  amount?: bigint;
 }
 export interface TreasuryAdapter {
   read(): Promise<TreasurySnapshot>;
@@ -257,7 +267,7 @@ export function paymentOptions(config: TreasuryConfig, now: number) {
       scheme: 'exact' as const,
       network: c.network,
       asset: c.token,
-      amount: '10000',
+      amount: PURCHASE_AMOUNT.toString(),
       payTo: c.merchantVault,
       maxTimeoutSeconds: 300,
       extra: {

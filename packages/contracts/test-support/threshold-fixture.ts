@@ -91,6 +91,8 @@ async function paymentChain(
   after: Cleanup,
   chainId: number,
   coordinator: Address,
+  operator: Address,
+  createVaults: boolean,
 ) {
   const chain = await localChain(after, chainId);
   const [merchant, maker] = await chain.viem.getWalletClients();
@@ -109,13 +111,15 @@ async function paymentChain(
     token.address,
     merchant.account.address,
     maker.account.address,
-    merchant.account.address,
+    operator,
   ]);
-  await mined(chain.client, await router.write.createVault());
-  await mined(
-    chain.client,
-    await router.write.createVault({ account: maker.account }),
-  );
+  if (createVaults) {
+    await mined(chain.client, await router.write.createVault());
+    await mined(
+      chain.client,
+      await router.write.createVault({ account: maker.account }),
+    );
+  }
   const merchantVault = await router.read.merchantVault();
   const makerVault = await router.read.makerVault();
   const [, tokenName, tokenVersion, domainChainId, verifyingContract] =
@@ -134,6 +138,7 @@ async function paymentChain(
     callbackProxy: proxy.address,
     explorer: '',
     startBlock: 0n,
+    ...(createVaults ? {} : { router: router.address }),
   };
   // Hardhat-only impersonation models the proxy's authenticated origin identity.
   await chain.testClient.impersonateAccount({ address: coordinator });
@@ -171,6 +176,7 @@ interface Inventory {
   sourceBalance?: bigint;
   secondaryBalance?: bigint;
   preferredInventory?: bigint;
+  emptyRegistry?: boolean;
 }
 
 export async function createThresholdFixture(
@@ -179,11 +185,13 @@ export async function createThresholdFixture(
     sourceBalance = seed,
     secondaryBalance = 0n,
     preferredInventory = net,
+    emptyRegistry = false,
   }: Inventory = {},
 ) {
   const lasna = await localChain(after, coordinatorId);
-  const [merchant, maker] = await lasna.viem.getWalletClients();
-  assert(merchant && maker);
+  const [merchant, maker, third] = await lasna.viem.getWalletClients();
+  assert(merchant && maker && third);
+  const operator = emptyRegistry ? third : merchant;
   const recorder = await lasna.viem.deployContract('CoordinatorSystem');
   const code = await lasna.client.getCode({ address: recorder.address });
   assert(code);
@@ -195,11 +203,21 @@ export async function createThresholdFixture(
   const coordinator = await lasna.viem.deployContract('Coordinator', [
     merchant.account.address,
     maker.account.address,
-    merchant.account.address,
+    operator.account.address,
   ]);
-  const source = await paymentChain(after, sourceId, coordinator.address);
-  const preferred = await paymentChain(after, preferredId, coordinator.address);
-  const secondary = await paymentChain(after, 11155111, coordinator.address);
+  const deployRoute = (chainId: number) =>
+    paymentChain(
+      after,
+      chainId,
+      coordinator.address,
+      operator.account.address,
+      !emptyRegistry,
+    );
+  const [preferred, source, secondary] = await Promise.all([
+    deployRoute(preferredId),
+    deployRoute(sourceId),
+    deployRoute(11155111),
+  ]);
   const routes = [preferred, source, secondary];
 
   async function observe(
@@ -298,46 +316,59 @@ export async function createThresholdFixture(
     }
   }
 
-  await mined(
-    source.client,
-    await source.token.write.mint([source.merchantVault, sourceBalance]),
-  );
-  await mined(
-    preferred.client,
-    await preferred.token.write.mint([
-      preferred.makerVault,
-      preferredInventory,
-    ]),
-  );
-  if (secondaryBalance > 0n) {
+  if (emptyRegistry) {
     await mined(
-      secondary.client,
-      await secondary.token.write.mint([
-        secondary.merchantVault,
-        secondaryBalance,
+      source.client,
+      await source.token.write.mint([merchant.account.address, sourceBalance]),
+    );
+    await mined(
+      preferred.client,
+      await preferred.token.write.mint([
+        maker.account.address,
+        preferredInventory,
       ]),
     );
-  }
-
-  for (const route of routes) {
+  } else {
+    await mined(
+      source.client,
+      await source.token.write.mint([source.merchantVault, sourceBalance]),
+    );
+    await mined(
+      preferred.client,
+      await preferred.token.write.mint([
+        preferred.makerVault,
+        preferredInventory,
+      ]),
+    );
+    if (secondaryBalance > 0n) {
+      await mined(
+        secondary.client,
+        await secondary.token.write.mint([
+          secondary.merchantVault,
+          secondaryBalance,
+        ]),
+      );
+    }
+    for (const route of routes) {
+      await drainSetup(
+        await coordinator.write.registerChain([
+          BigInt(route.chainId),
+          route.router.address,
+          route.token.address,
+        ]),
+      );
+    }
+    const ids = routes.map(({ chainId }) => BigInt(chainId));
     await drainSetup(
-      await coordinator.write.registerChain([
-        BigInt(route.chainId),
-        route.router.address,
-        route.token.address,
+      await coordinator.write.configure([
+        BigInt(preferredId),
+        lot,
+        lot,
+        ids,
+        ids,
       ]),
     );
   }
-  const ids = routes.map(({ chainId }) => BigInt(chainId));
-  await drainSetup(
-    await coordinator.write.configure([
-      BigInt(preferredId),
-      lot,
-      lot,
-      ids,
-      ids,
-    ]),
-  );
   async function resume() {
     return callbackRequests(
       await mined(lasna.client, await coordinator.write.setPaused([false])),
@@ -572,7 +603,13 @@ export async function createThresholdFixture(
     current,
     deliver,
     deployment,
+    drainSetup,
     lasna,
+    roles: {
+      merchant: merchant.account.address,
+      maker: maker.account.address,
+      operator: operator.account.address,
+    },
     observe,
     pay,
     prepare,

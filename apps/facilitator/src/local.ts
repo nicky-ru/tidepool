@@ -3,32 +3,58 @@ import { pathToFileURL } from 'node:url';
 import { createPublicClient, defineChain, http, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import type { TreasuryAdapter } from '@reactive402/shared';
+import { loadTestnetTreasury } from '@reactive402/shared/testnet-server';
 import {
   createFacilitatorApp,
   FacilitatorEngine,
   SqliteCoordinationStore,
   makeViemNetworkSigner,
 } from './index.js';
-const modulePath = process.env.TREASURY_ADAPTER_MODULE;
-if (!modulePath)
-  throw new Error(
-    'TREASURY_ADAPTER_MODULE must export an authenticated TreasuryAdapter as adapter',
-  );
-const imported = (await import(pathToFileURL(resolve(modulePath)).href)) as {
-  adapter: TreasuryAdapter;
-};
-if (!imported.adapter?.read) throw new Error('Invalid TreasuryAdapter module');
+async function signerSource() {
+  if (
+    process.env.TESTNET_RELEASE &&
+    process.env.ALLOW_TESTNET_SERVICE !== 'yes'
+  )
+    throw new Error(
+      'Set ALLOW_TESTNET_SERVICE=yes to enable testnet sponsorship',
+    );
+  const testnet = await loadTestnetTreasury();
+  if (testnet) {
+    return {
+      readConfig: testnet.adapter.readConfiguration,
+      chains: testnet.chains,
+      rpcUrls: testnet.rpcUrls,
+    };
+  }
+  const modulePath = process.env.TREASURY_ADAPTER_MODULE;
+  if (!modulePath)
+    throw new Error('Set TESTNET_RELEASE or TREASURY_ADAPTER_MODULE');
+  const imported = (await import(pathToFileURL(resolve(modulePath)).href)) as {
+    adapter: TreasuryAdapter;
+  };
+  if (!imported.adapter?.read)
+    throw new Error('Invalid TreasuryAdapter module');
+  const readConfig = async () => (await imported.adapter.read()).config;
+  const urls = JSON.parse(process.env.RPC_URLS_JSON ?? '{}') as Record<
+    string,
+    string
+  >;
+  return {
+    readConfig,
+    chains: (await readConfig()).chains,
+    rpcUrls: new Map(
+      Object.entries(urls).map(([id, url]) => [Number(id), url]),
+    ),
+  };
+}
+
 const apiKey = process.env.FACILITATOR_API_KEY ?? '';
-const urls = JSON.parse(process.env.RPC_URLS_JSON ?? '{}') as Record<
-  string,
-  string
->;
+const { readConfig, chains, rpcUrls } = await signerSource();
 const store = new SqliteCoordinationStore(
   process.env.COORDINATION_DB ?? 'facilitator.sqlite',
 );
-const snapshot = await imported.adapter.read();
-const networks = snapshot.config.chains.map((c) => {
-  const rpc = urls[c.chainId];
+const networks = chains.map((c) => {
+  const rpc = rpcUrls.get(c.chainId);
   if (!rpc) throw new Error(`Missing RPC for chain ${c.chainId}`);
   if (
     !['127.0.0.1', 'localhost'].includes(new URL(rpc).hostname) &&
@@ -56,11 +82,7 @@ const networks = snapshot.config.chains.map((c) => {
     store,
   );
 });
-const engine = new FacilitatorEngine(
-  store,
-  async () => (await imported.adapter.read()).config,
-  networks,
-);
+const engine = new FacilitatorEngine(store, readConfig, networks);
 const server = createFacilitatorApp(engine, apiKey).listen(
   Number(process.env.PORT ?? 3002),
   '127.0.0.1',

@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client';
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import {
   fixture,
   fixtureNames,
@@ -10,6 +10,8 @@ import { Button } from '@/components/ui/button';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Dashboard } from './App.js';
 import './styles.css';
+
+const TestnetDashboard = lazy(() => import('./TestnetDashboard.js'));
 function LocalPreview() {
   const [name, setName] = useState<FixtureName>('waiting');
   const [connected, connect] = useState(false);
@@ -25,6 +27,9 @@ function LocalPreview() {
     <Dashboard
       headerTools={
         <>
+          <Button variant="outline" size="sm" asChild>
+            <a href="/testnet">Open live testnet</a>
+          </Button>
           <label>
             Simulation scenario{' '}
             <NativeSelect
@@ -59,4 +64,18 @@ function LocalPreview() {
     />
   );
 }
-createRoot(document.getElementById('root')!).render(<LocalPreview />);
+createRoot(document.getElementById('root')!).render(
+  /^\/testnet\/?$/.test(window.location.pathname) ? (
+    <Suspense
+      fallback={
+        <main className="loading" role="status">
+          Loading the testnet dashboard…
+        </main>
+      }
+    >
+      <TestnetDashboard />
+    </Suspense>
+  ) : (
+    <LocalPreview />
+  ),
+);

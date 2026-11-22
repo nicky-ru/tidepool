@@ -158,7 +158,7 @@ export OPERATOR MERCHANT MAKER
 export REACTIVE_RPC BASE_SEPOLIA_RPC ETHEREUM_SEPOLIA_RPC UNICHAIN_RPC
 ```
 
-Store the private key of the existing funded `Operator` in Hardhat's encrypted keystore once. Enter it at the hidden value prompt for `TESTNET_OPERATOR_PRIVATE_KEY`. The command may also prompt for a password for the Hardhat keystore. The merchant and maker will use Foundry for their later onboarding transactions. [Hardhat encrypted configuration](https://hardhat.org/docs/guides/configuration-variables#managing-secrets-with-the-hardhat-keystore-plugin)
+Store the private key of the existing funded `Operator` in Hardhat's encrypted keystore once. Enter it at the hidden value prompt for `TESTNET_OPERATOR_PRIVATE_KEY`. The command may also prompt for a password for the Hardhat keystore. The operator, merchant, and maker use their injected browser wallet for dashboard onboarding. [Hardhat encrypted configuration](https://hardhat.org/docs/guides/configuration-variables#managing-secrets-with-the-hardhat-keystore-plugin)
 
 On macOS, this copies the key from the Foundry keystore directly to the clipboard so you can paste into the hidden Hardhat prompt. The last command clears the clipboard. Use a private terminal and keep the key out of command arguments and files.
 
@@ -186,4 +186,56 @@ Keep the journals under `packages/contracts/ignition/deployments/testnet-001-<ch
 
 If Ignition reports an uncertain submission, check the operator's transactions and follow Ignition's recovery instructions. Use `ignition track-tx` only when Ignition requests it and you have confirmed the transaction hash. Keep the original journal for recovery. [Ignition error handling](https://hardhat.org/ignition/docs/explanations/error-handling)
 
-After all four deployments succeed, find their addresses, transaction hashes, and mined blocks in `packages/contracts/ignition/deployments/testnet-001/contracts.json`. Save the public contract metadata with the testnet evidence. Use those addresses for the next operations in order: fund automation, create and seed the vaults, then register the chains and verify the snapshots.
+After all four deployments succeed, find their addresses, transaction hashes, and mined blocks in `packages/contracts/ignition/deployments/testnet-001/contracts.json`. The dashboard and local payment services use this generated public manifest for the first release. Keep the sibling Ignition journals to recover a deployment.
+
+## 7. Open the testnet dashboard
+
+From the repository root, start the web app and open [the testnet dashboard](http://127.0.0.1:5173/testnet). Import the three existing disposable role accounts through your wallet extension's account import screen. Select the expected account in the extension before connecting. Check the wallet's requested chain, destination, and amount on each signing prompt.
+
+```sh
+pnpm --filter @reactive402/web dev --host 127.0.0.1 --port 5173
+```
+
+On **Recovery**, inspect the operator wallet gas, contract native balance, fee reserve and provider debt on Lasna and each payment chain. Use **Top up reserve** if automation needs funding. If a provider reports debt, **Pay from wallet** sends a reserve deposit that pays debt first. **Pay from contract balance** spends existing native currency held by the coordinator or router and requires enough balance to cover the debt. Verify the selected target, amount, successful receipt and updated debt before continuing. [Reactive funding and debt mechanics](https://dev.reactive.network/economy)
+
+### Onboard and seed the first Sweep
+
+1. In **Overview**, connect as Merchant and choose **Create vault** on all three networks. Switch to Maker in the wallet and repeat. Both vault addresses should appear even while Lasna shows the route as unregistered.
+2. As Merchant, use **Deposit USDC** to put **9.99 USDC** into the Unichain Sepolia vault. As Maker, deposit **9.95 USDC** into the Base Sepolia vault. Confirm both receipts and check the live vault balances.
+3. As Operator, use **Register chain** for each of the three chains. After each Lasna receipt, wait for a **ready** state. Confirm that the coordinator estimates for the two seeded vaults match their local balances.
+4. As Merchant, open **Configuration**, select Base Sepolia as preferred and enter **10 USDC** for the gross lot and threshold. Accept payments on all three networks for the live acceptance gate and enable Sweep on both secondary chains. Choose **Save policy & require reconciliation**. Once the configured routes return to **ready**, choose **Resume sweep**.
+
+These checkpoints require 13 transactions from an empty registry with existing reserves and funded role wallets. A confirmed registration or configuration transaction can precede the authenticated balance reports. Capture the receipt and readiness evidence separately.
+
+## 8. Start the payment services
+
+Use separate loopback terminals for the merchant API and facilitator. In each, export `TESTNET_RELEASE=testnet-001` and the four HTTPS RPC variables from step 2. Set the same high-entropy `FACILITATOR_API_KEY` in both processes. The facilitator also needs the disposable sponsor key in `SPONSOR_PRIVATE_KEY_1301`, `SPONSOR_PRIVATE_KEY_84532`, and `SPONSOR_PRIVATE_KEY_11155111`. The same funded sponsor account can be used on all three networks. Supply keys through local environment configuration and keep them outside the browser and Git.
+
+```sh
+# Facilitator terminal
+ALLOW_TESTNET_SERVICE=yes pnpm --filter @reactive402/facilitator dev
+
+# Merchant API terminal
+pnpm --filter @reactive402/merchant-api dev
+```
+
+The defaults bind the facilitator to port 3002 and the merchant API to port 3001. Keep the SQLite files recorded by the services with the test evidence. They retain pending settlements for recovery. Before signing a purchase, check the unpaid quote at `http://127.0.0.1:3001/report`. After onboarding, the endpoint should return HTTP 402 and advertise the registered, ready, accepted chains.
+
+## 9. Buy the report and verify both payouts
+
+Run the buyer in a terminal with `TESTNET_RELEASE`, the four HTTPS RPC variables and the disposable `BUYER_PRIVATE_KEY` in the environment. Check that the merchant's Unichain vault still holds exactly 9.99 USDC before this purchase.
+
+```sh
+ALLOW_TESTNET_PURCHASE=yes PAYMENT_CHAIN_ID=1301 pnpm --filter @reactive402/merchant-api buyer
+```
+
+The buyer pins the quoted token, authenticated recipient vault and **10,000 atomic USDC** before signing. Record the printed settlement transaction and verify its successful Unichain receipt transfers 10,000 atomic USDC from Buyer to the Unichain merchant vault. If settlement is uncertain, locate the original transaction before issuing another purchase.
+
+Take the match ID from **Settlement** or **Export & history**. Verify a Lasna `DecisionRecorded` log for that ID with decision `COMMIT` (enum value 1). In the payout receipts, check both the router's `Report` for the same match ID with leg state `PAID` (enum value 5) and the canonical USDC `Transfer`:
+
+| Receipt chain    | From           | To             | Atomic USDC |
+| ---------------- | -------------- | -------------- | ----------: |
+| Unichain Sepolia | Merchant vault | Maker vault    |  10,000,000 |
+| Base Sepolia     | Maker vault    | Merchant vault |   9,950,000 |
+
+Use the explorer or the read-only `cast logs` command to look up token `Transfer(address indexed from,address indexed to,uint256 value)` events for those address pairs, starting at the block just before purchase on each chain. Open the mined transactions to verify the router and transfer logs in the same successful receipt. Record the purchase, commitment and both payout hashes in the [live evidence matrix](evidence/README.md).

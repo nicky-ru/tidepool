@@ -10,7 +10,10 @@ coverage/
 playwright-report/
 test-results/
 reports/
-packages/contracts/ignition/deployments/
+packages/contracts/ignition/deployments/*
+!packages/contracts/ignition/deployments/testnet-001/
+packages/contracts/ignition/deployments/testnet-001/*
+!packages/contracts/ignition/deployments/testnet-001/contracts.json
 *.tsbuildinfo
 *.sqlite
 *.sqlite-wal

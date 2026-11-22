@@ -1,11 +1,12 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
   type FormEvent,
 } from 'react';
-import { formatEther, isAddress } from 'viem';
+import { formatEther, isAddressEqual, zeroAddress, type Chain } from 'viem';
 import {
   CONFIG_MAX_AGE_MS,
   SPREAD,
@@ -14,8 +15,7 @@ import {
   paymentOptions,
   validatePolicy,
   type Address,
-  type ChainBalances,
-  type Observed,
+  type ChainConfig,
   type TreasuryAction,
   type TreasuryAdapter,
   type TreasurySnapshot,
@@ -40,37 +40,19 @@ import {
   TableCell,
 } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
+import { Recovery } from './Recovery.js';
+import { Deposit, Withdrawal } from './VaultForms.js';
+import {
+  errorText,
+  ExplorerReference,
+  free,
+  GasFaucet,
+  known,
+  short,
+  vaultReservation,
+  type Send,
+} from './dashboard-details.js';
 
-const short = (value: string) => `${value.slice(0, 6)}…${value.slice(-4)}`;
-const errorText = (error: unknown) =>
-  error instanceof Error ? error.message : 'Request failed';
-const known = (value: Observed<bigint> | undefined, native = false) =>
-  value?.kind === 'known'
-    ? native
-      ? `${formatEther(value.value)} ETH`
-      : formatUsdc(value.value)
-    : value?.kind === 'pending'
-      ? 'Pending'
-      : 'Unavailable';
-const free = (balance: bigint, reserved: bigint) =>
-  balance > reserved ? balance - reserved : 0n;
-function vaultReservation(
-  mode: TreasurySnapshot['mode'],
-  balance: ChainBalances | undefined,
-  owner: 'merchant' | 'maker',
-): Observed<bigint> | undefined {
-  if (!balance) return undefined;
-  const actual =
-    owner === 'merchant'
-      ? balance.actualMerchantReserved
-      : balance.actualMakerReserved;
-  if (actual || mode === 'live') return actual;
-  return {
-    kind: 'known',
-    value:
-      owner === 'merchant' ? balance.merchantReserved : balance.makerReserved,
-  };
-}
 const tone = (value: string) =>
   ['READY', 'PAID', 'COMPLETED'].includes(value)
     ? 'positive'
@@ -78,7 +60,8 @@ const tone = (value: string) =>
       ? 'warning'
       : 'neutral';
 const label = (value: string) => value.replaceAll('_', ' ').toLowerCase();
-
+type ReceiptState =
+  'idle' | 'submitting' | 'pending' | 'confirmed' | 'reverted' | 'unavailable';
 export interface DashboardProps {
   adapter: TreasuryAdapter;
   account: Address | undefined;
@@ -87,6 +70,12 @@ export interface DashboardProps {
   environmentLabel?: string;
   headerTools?: ReactNode;
   facilitatorUrl?: string;
+  networks?: ReadonlyMap<number, Chain>;
+  walletError?: string;
+  paymentMetadata?: ReadonlyMap<
+    number,
+    Pick<ChainConfig, 'tokenName' | 'tokenVersion'>
+  > | null;
   now?: () => number;
 }
 
@@ -97,93 +86,93 @@ export function Dashboard({
   walletLabel = 'Connect wallet',
   environmentLabel,
   headerTools,
-  facilitatorUrl = 'http://127.0.0.1:4021',
+  facilitatorUrl = 'http://127.0.0.1:3002',
+  networks,
+  walletError,
+  paymentMetadata,
   now = Date.now,
 }: DashboardProps) {
   const [snapshot, setSnapshot] = useState<TreasurySnapshot | null>(null);
   const [page, setPage] = useState<Page>('Overview');
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  const [tx, setTx] = useState<TransactionRef | null>(null);
-  const [txState, setTxState] = useState<
-    'idle' | 'submitting' | 'pending' | 'confirmed' | 'reverted' | 'unavailable'
-  >('idle');
+  const [pendingAction, setPendingAction] = useState<{
+    action: TreasuryAction;
+    tx: TransactionRef;
+  } | null>(null);
+  const [txState, setTxState] = useState<ReceiptState>('idle');
+  const submitting = useRef(false);
+  const reads = useRef({ revision: 0 });
   const refresh = useCallback(async () => {
+    const state = reads.current;
+    const revision = ++state.revision;
     try {
-      setSnapshot(await adapter.read());
+      const next = await adapter.read();
+      if (revision === state.revision) setSnapshot(next);
     } catch (e) {
-      setError(errorText(e));
+      if (revision === state.revision) setError(errorText(e));
     }
   }, [adapter]);
   useEffect(() => {
+    const state = reads.current;
     let active = true;
+    let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
-      try {
-        const next = await adapter.read();
-        if (active) setSnapshot(next);
-      } catch (e) {
-        if (active) setError(errorText(e));
+      await refresh();
+      if (active) timer = setTimeout(() => void poll(), 5000);
+    };
+    void poll();
+    return () => {
+      active = false;
+      state.revision++;
+      clearTimeout(timer);
+    };
+  }, [account, refresh]);
+  useEffect(() => {
+    if (!pendingAction) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      const state = await adapter
+        .receipt(pendingAction.tx)
+        .catch(() => 'unavailable' as const);
+      if (!active) return;
+      setTxState(state);
+      if (state === 'confirmed' || state === 'reverted') {
+        void refresh();
+      } else {
+        timer = setTimeout(() => void poll(), 2000);
       }
     };
     void poll();
-    const timer = setInterval(() => {
-      void poll();
-    }, 5000);
     return () => {
       active = false;
-      clearInterval(timer);
+      clearTimeout(timer);
     };
-  }, [adapter]);
-  useEffect(() => {
-    if (!tx || txState !== 'pending') return;
-    let active = true;
-    const timer = setInterval(() => {
-      void adapter.receipt(tx).then(
-        (state) => {
-          if (active) {
-            setTxState(state);
-            if (state === 'confirmed') void refresh();
-          }
-        },
-        (e) => {
-          if (active) {
-            setError(errorText(e));
-            setTxState('unavailable');
-          }
-        },
-      );
-    }, 2000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [adapter, tx, txState, refresh]);
+  }, [adapter, pendingAction, refresh]);
   const act = async (action: TreasuryAction) => {
     if (!account) {
       setError('Connect the admitted wallet first.');
       return;
     }
+    if (
+      submitting.current ||
+      txState === 'pending' ||
+      txState === 'unavailable'
+    )
+      return;
+    submitting.current = true;
     setError('');
-    setNotice('');
+    setPendingAction(null);
     setTxState('submitting');
     try {
-      const submitted = await adapter.submit(action, account);
-      setTx(submitted);
-      const state = await adapter.receipt(submitted);
-      setTxState(state);
-      setNotice(
-        state === 'confirmed'
-          ? 'Transaction confirmed. Waiting for authenticated state updates.'
-          : state === 'pending'
-            ? 'Transaction submitted. Awaiting receipt.'
-            : state === 'reverted'
-              ? 'Transaction reverted; no action confirmed.'
-              : 'Receipt unavailable. Do not repeat a payment blindly.',
-      );
-      await refresh();
+      const tx = await adapter.submit(action, account);
+      setPendingAction({ action, tx });
+      setTxState('pending');
     } catch (e) {
       setError(errorText(e));
       setTxState('idle');
+    } finally {
+      submitting.current = false;
     }
   };
   if (!snapshot)
@@ -207,13 +196,24 @@ export function Dashboard({
       </main>
     );
   const s = snapshot;
-  const merchant = account?.toLowerCase() === s.config.merchant.toLowerCase();
-  const participant =
-    !!account &&
-    [s.config.merchant, s.config.maker, s.config.operator].some(
-      (a) => a.toLowerCase() === account.toLowerCase(),
-    );
-  const busy = txState === 'submitting' || txState === 'pending';
+  const merchant = !!account && isAddressEqual(account, s.config.merchant);
+  const maker = !!account && isAddressEqual(account, s.config.maker);
+  const operator = !!account && isAddressEqual(account, s.config.operator);
+  const owner = merchant ? 'merchant' : maker ? 'maker' : undefined;
+  const participant = merchant || maker || operator;
+  const busy =
+    txState === 'submitting' ||
+    txState === 'pending' ||
+    txState === 'unavailable';
+  const walletBalancesCurrent =
+    !!account && !!s.walletAccount && isAddressEqual(account, s.walletAccount);
+  const lasnaGas = walletBalancesCurrent
+    ? s.coordinatorFunding?.walletNative
+    : undefined;
+  const lasnaCurrency =
+    networks?.get(s.config.coordinatorChainId)?.nativeCurrency.symbol ??
+    'lREACT';
+  const needsLasnaGas = lasnaGas?.kind === 'known' && lasnaGas.value === 0n;
   const preferred = s.config.chains.find(
     (c) => c.chainId === s.config.preferredChainId,
   );
@@ -299,21 +299,46 @@ export function Dashboard({
               </Button>
             </div>
           )}
-          {notice && (
-            <div className="alert" role="status">
-              {notice}
-              {tx && (
-                <span className="mono">
-                  {' '}
-                  {short(tx.hash)} · {txState}
-                </span>
-              )}
+          {walletError && (
+            <div className="alert danger" role="alert">
+              {walletError}
             </div>
+          )}
+          {txState === 'submitting' && (
+            <div className="alert" role="status">
+              Review the transaction in your wallet.
+            </div>
+          )}
+          {pendingAction && txState !== 'submitting' && (
+            <ActionReceipt
+              {...pendingAction}
+              state={txState}
+              snapshot={s}
+              networks={networks}
+            />
           )}
           {!account && (
             <div className="alert">
-              Connect the admitted merchant wallet to create vaults and manage
-              your treasury. Reading balances does not require a signature.
+              Connect an admitted operator, merchant, or maker wallet to manage
+              the treasury.
+            </div>
+          )}
+          {participant && s.mode === 'live' && (
+            <div className="action-row" role="group" aria-label="Wallet roles">
+              {operator && <Badge variant="outline">Operator</Badge>}
+              {merchant && <Badge variant="outline">Merchant</Badge>}
+              {maker && <Badge variant="outline">Maker</Badge>}
+              {networks?.has(s.config.coordinatorChainId) && (
+                <small>
+                  Lasna wallet gas {known(lasnaGas, lasnaCurrency)}
+                  {needsLasnaGas && (
+                    <>
+                      {' '}
+                      · <GasFaucet chainId={s.config.coordinatorChainId} />
+                    </>
+                  )}
+                </small>
+              )}
             </div>
           )}
           {account && !participant && (
@@ -328,7 +353,7 @@ export function Dashboard({
                 <Stat
                   label="Merchant vault balance (USDC)"
                   value={allKnown ? formatUsdc(total) : 'Partially unavailable'}
-                  detail="Actual inventory across registered vaults"
+                  detail="Actual inventory across deployed vaults"
                 />
                 <Stat
                   label="Reserved for settlement (USDC)"
@@ -340,7 +365,7 @@ export function Dashboard({
                   value={preferred?.name ?? 'Not configured'}
                   detail={
                     s.config.paused
-                      ? 'Sweep is paused · payments remain enabled'
+                      ? 'Sweep is paused'
                       : 'Sweep enabled · fixed lot policy'
                   }
                   accent
@@ -436,6 +461,9 @@ export function Dashboard({
                       <TableHead>Free / reserved</TableHead>
                       <TableHead>Maker inventory</TableHead>
                       <TableHead>Payments / Sweep</TableHead>
+                      {s.mode === 'live' && account && networks && (
+                        <TableHead>Connected wallet</TableHead>
+                      )}
                       <TableHead>
                         <span className="sr-only">Actions</span>
                       </TableHead>
@@ -450,6 +478,26 @@ export function Dashboard({
                         'merchant',
                       );
                       const makerLock = vaultReservation(s.mode, b, 'maker');
+                      const localVault =
+                        owner === 'merchant' ? c.merchantVault : c.makerVault;
+                      const canCreate =
+                        !!owner &&
+                        (s.mode === 'simulation'
+                          ? c.readiness === 'UNREGISTERED'
+                          : localVault === zeroAddress &&
+                            b?.[owner].kind === 'pending');
+                      const canRegister =
+                        operator &&
+                        s.config.paused &&
+                        !s.current &&
+                        c.merchantVault !== zeroAddress &&
+                        c.makerVault !== zeroAddress;
+                      const walletUsdc = walletBalancesCurrent
+                        ? b?.walletUsdc
+                        : undefined;
+                      const walletGas = walletBalancesCurrent
+                        ? b?.walletNative
+                        : undefined;
                       return (
                         <TableRow key={c.chainId}>
                           <TableCell>
@@ -477,11 +525,38 @@ export function Dashboard({
                                     {label(c.readiness)}
                                   </span>
                                 </small>
+                                {s.mode === 'live' && (
+                                  <small>
+                                    Router{' '}
+                                    <ExplorerReference
+                                      explorer={c.explorer}
+                                      path="address"
+                                      value={c.router}
+                                    />
+                                  </small>
+                                )}
+                                {c.readiness === 'SUBSCRIBING' ||
+                                c.readiness === 'INITIALIZING' ? (
+                                  <small>
+                                    Waiting for authenticated snapshots
+                                  </small>
+                                ) : null}
                               </span>
                             </div>
                           </TableCell>
                           <TableCell className="money">
                             {known(b?.merchant)}
+                            {s.mode === 'live' &&
+                              c.merchantVault !== zeroAddress && (
+                                <small>
+                                  Vault{' '}
+                                  <ExplorerReference
+                                    explorer={c.explorer}
+                                    path="address"
+                                    value={c.merchantVault}
+                                  />
+                                </small>
+                              )}
                             {b?.observedMerchant && (
                               <small>
                                 Coordinator estimate:{' '}
@@ -502,12 +577,33 @@ export function Dashboard({
                           </TableCell>
                           <TableCell>
                             <span className="money">{known(b?.maker)}</span>
+                            {s.mode === 'live' &&
+                              c.makerVault !== zeroAddress && (
+                                <small>
+                                  Vault{' '}
+                                  <ExplorerReference
+                                    explorer={c.explorer}
+                                    path="address"
+                                    value={c.makerVault}
+                                  />
+                                </small>
+                              )}
                             {b?.observedMaker && (
                               <small>
                                 Coordinator estimate: {known(b.observedMaker)}
                               </small>
                             )}
                             <small>{known(makerLock)} reserved</small>
+                            {s.mode === 'live' &&
+                              b?.maker.kind === 'known' &&
+                              makerLock?.kind === 'known' && (
+                                <small>
+                                  {formatUsdc(
+                                    free(b.maker.value, makerLock.value),
+                                  )}{' '}
+                                  free
+                                </small>
+                              )}
                           </TableCell>
                           <TableCell>
                             <Badge
@@ -528,12 +624,38 @@ export function Dashboard({
                                 : 'Sweep disabled'}
                             </small>
                           </TableCell>
+                          {s.mode === 'live' && account && networks && (
+                            <TableCell>
+                              <span className="money">
+                                {known(walletUsdc)} USDC
+                              </span>
+                              <small>
+                                Gas{' '}
+                                {known(
+                                  walletGas,
+                                  networks.get(c.chainId)?.nativeCurrency
+                                    .symbol ?? 'ETH',
+                                )}
+                              </small>
+                              {walletGas?.kind === 'known' &&
+                                walletGas.value === 0n && (
+                                  <small className="warning">
+                                    Gas required ·{' '}
+                                    <GasFaucet chainId={c.chainId} />
+                                  </small>
+                                )}
+                            </TableCell>
+                          )}
                           <TableCell>
-                            {c.readiness === 'UNREGISTERED' ? (
+                            {canCreate ? (
                               <Button
                                 size="sm"
                                 variant="outline"
-                                disabled={!merchant || busy}
+                                disabled={
+                                  busy ||
+                                  (walletGas?.kind === 'known' &&
+                                    walletGas.value === 0n)
+                                }
                                 onClick={() => {
                                   void act({
                                     kind: 'createVault',
@@ -543,11 +665,43 @@ export function Dashboard({
                               >
                                 Create vault
                               </Button>
+                            ) : c.readiness === 'UNREGISTERED' ? (
+                              operator ? (
+                                <>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={
+                                      !canRegister || busy || needsLasnaGas
+                                    }
+                                    onClick={() =>
+                                      void act({
+                                        kind: 'registerChain',
+                                        chainId: c.chainId,
+                                      })
+                                    }
+                                  >
+                                    Register chain
+                                  </Button>
+                                  {!canRegister && (
+                                    <small>
+                                      Create both vaults and pause Sweep before
+                                      registration
+                                    </small>
+                                  )}
+                                </>
+                              ) : (
+                                <small>
+                                  {owner && localVault !== zeroAddress
+                                    ? 'Vault created'
+                                    : 'Awaiting registration'}
+                                </small>
+                              )
                             ) : c.readiness !== 'READY' ? (
                               <Button
                                 size="sm"
                                 variant="outline"
-                                disabled={!participant || busy}
+                                disabled={!participant || busy || needsLasnaGas}
                                 onClick={() => {
                                   void act({
                                     kind: 'reconcile',
@@ -574,11 +728,27 @@ export function Dashboard({
                   monitoring and Sweep.
                 </p>
               </Card>
+              {owner && s.mode === 'live' && (
+                <Card className="panel">
+                  <PanelHeading title="Deposit USDC" />
+                  <Deposit
+                    key={account}
+                    snapshot={s}
+                    enabled={!busy}
+                    owner={owner}
+                    walletBalancesCurrent={walletBalancesCurrent}
+                    submit={act}
+                    onError={setError}
+                  />
+                </Card>
+              )}
               <Card className="panel">
                 <PanelHeading title="Withdraw available USDC" />
                 <Withdrawal
+                  key={account}
                   snapshot={s}
-                  enabled={merchant && !busy}
+                  owner={owner ?? 'merchant'}
+                  enabled={!!owner && !busy}
                   submit={act}
                   onError={setError}
                 />
@@ -618,8 +788,17 @@ export function Dashboard({
                   disabled={
                     !merchant ||
                     busy ||
+                    needsLasnaGas ||
                     (s.config.paused &&
-                      s.config.chains.some((c) => c.readiness !== 'READY'))
+                      (s.config.revision === 0n ||
+                        s.config.preferredChainId === 0 ||
+                        s.config.chains.some(
+                          (c) =>
+                            c.readiness !== 'READY' &&
+                            (c.acceptedForPayments ||
+                              c.enabledForSweep ||
+                              c.chainId === s.config.preferredChainId),
+                        )))
                   }
                   onClick={() => {
                     void act({ kind: s.config.paused ? 'resume' : 'pause' });
@@ -637,19 +816,36 @@ export function Dashboard({
               <PolicyForm
                 key={s.config.revision.toString()}
                 snapshot={s}
-                enabled={merchant && s.config.paused && !s.current && !busy}
+                enabled={
+                  merchant &&
+                  s.config.paused &&
+                  !s.current &&
+                  !busy &&
+                  !needsLasnaGas
+                }
                 submit={act}
                 onError={setError}
               />
             </Card>
           )}
           {page === 'Recovery' && (
-            <Recovery snapshot={s} enabled={participant && !busy} act={act} />
+            <Recovery
+              snapshot={s}
+              networks={networks}
+              walletBalancesCurrent={walletBalancesCurrent}
+              enabled={participant && !busy && !needsLasnaGas}
+              canFund={
+                (s.mode === 'simulation' ? participant : operator) && !busy
+              }
+              act={act}
+              onError={setError}
+            />
           )}
           {page === 'Export & history' && (
             <ExportHistory
               snapshot={s}
               facilitatorUrl={facilitatorUrl}
+              paymentMetadata={paymentMetadata}
               now={now()}
             />
           )}
@@ -714,91 +910,79 @@ function waitingLabel(s: TreasurySnapshot) {
     free(inventory.maker.value, reservation.value) < s.config.gross - SPREAD
   )
     return 'Waiting for maker liquidity';
-  if (s.config.chains.some((c) => c.readiness !== 'READY'))
+  if (
+    s.config.chains.some(
+      (c) =>
+        c.readiness !== 'READY' &&
+        (c.enabledForSweep || c.chainId === s.config.preferredChainId),
+    )
+  )
     return 'Waiting for initialization';
   return 'Watching for eligible proceeds';
 }
-function Withdrawal({
-  snapshot: s,
-  enabled,
-  submit,
-  onError,
+
+function ActionReceipt({
+  action,
+  tx,
+  state,
+  snapshot,
+  networks,
 }: {
+  action: TreasuryAction;
+  tx: TransactionRef;
+  state: ReceiptState;
   snapshot: TreasurySnapshot;
-  enabled: boolean;
-  submit: (a: TreasuryAction) => Promise<void>;
-  onError: (e: string) => void;
+  networks: ReadonlyMap<number, Chain> | undefined;
 }) {
-  const [chain, setChain] = useState(s.config.preferredChainId);
-  const [amount, setAmount] = useState('');
-  const [recipient, setRecipient] = useState('');
-  const onSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    try {
-      const value = parseUsdc(amount);
-      if (!isAddress(recipient))
-        throw new Error('Enter a valid recipient address.');
-      const b = s.balances.find((b) => b.chainId === chain);
-      const reservation = vaultReservation(s.mode, b, 'merchant');
-      if (
-        b?.merchant.kind !== 'known' ||
-        reservation?.kind !== 'known' ||
-        value > free(b.merchant.value, reservation.value)
-      )
-        throw new Error('Withdrawal exceeds known free balance.');
-      if (value === 0n) throw new Error('Withdrawal must be positive.');
-      void submit({
-        kind: 'withdraw',
-        chainId: chain,
-        recipient,
-        amount: value,
-      });
-    } catch (err) {
-      onError(errorText(err));
-    }
-  };
+  const network = networks?.get(tx.chainId);
+  const chain = snapshot.config.chains.find((c) => c.chainId === tx.chainId);
+  const funding = action.kind === 'fundFees' || action.kind === 'coverDebt';
+  const status =
+    state === 'confirmed'
+      ? 'Transaction confirmed'
+      : state === 'reverted'
+        ? 'Transaction reverted'
+        : state === 'unavailable'
+          ? 'Receipt temporarily unavailable. Checking again.'
+          : 'Transaction submitted. Awaiting receipt.';
   return (
-    <form className="withdrawal-form" onSubmit={onSubmit}>
-      <label>
-        Withdrawal chain
-        <NativeSelect
-          value={chain}
-          onChange={(e) => setChain(Number(e.target.value))}
-        >
-          {s.config.chains.map((c) => (
-            <option key={c.chainId} value={c.chainId}>
-              {c.name}
-            </option>
-          ))}
-        </NativeSelect>
-      </label>
-      <label>
-        Amount (USDC)
-        <Input
-          inputMode="decimal"
-          placeholder="0.000000"
-          value={amount}
-          onChange={(e) => setAmount(e.target.value)}
+    <div className="alert receipt" role="status">
+      <strong>{status}</strong>
+      <span>{network?.name ?? chain?.name ?? `Chain ${tx.chainId}`}</span>
+      {funding && tx.target && (
+        <span>
+          Target{' '}
+          <ExplorerReference
+            explorer={network?.blockExplorers?.default.url ?? chain?.explorer}
+            path="address"
+            value={tx.target}
+          />
+        </span>
+      )}
+      {funding && tx.amount !== undefined && (
+        <span>
+          {action.kind === 'coverDebt' && 'Debt before signing '}
+          {formatEther(tx.amount)} {network?.nativeCurrency.symbol ?? 'ETH'}
+        </span>
+      )}
+      <span>
+        Receipt{' '}
+        <ExplorerReference
+          explorer={network?.blockExplorers?.default.url ?? chain?.explorer}
+          path="tx"
+          value={tx.hash}
         />
-      </label>
-      <label className="recipient-field">
-        Recipient address
-        <Input
-          placeholder="0x…"
-          value={recipient}
-          onChange={(e) => setRecipient(e.target.value)}
-        />
-      </label>
-      <Button type="submit" disabled={!enabled}>
-        Withdraw free USDC
-      </Button>
-      <p className="form-note">
-        Merchant vault only. Maker funds belong to the maker. Committed
-        reservations cannot be withdrawn.
-      </p>
-    </form>
+      </span>
+      {state === 'confirmed' &&
+        action.kind === 'registerChain' &&
+        snapshot.config.chains.find((c) => c.chainId === action.chainId)
+          ?.readiness !== 'READY' && (
+          <span>Lasna is waiting for the chain’s authenticated snapshots.</span>
+        )}
+    </div>
   );
 }
+
 function PolicyForm({
   snapshot: s,
   enabled,
@@ -819,6 +1003,9 @@ function PolicyForm({
   const [sweep, setSweep] = useState(
     s.config.chains.filter((c) => c.enabledForSweep).map((c) => c.chainId),
   );
+  const chains = s.config.chains.filter(
+    (c) => s.mode === 'simulation' || c.readiness !== 'UNREGISTERED',
+  );
   let net = '—';
   try {
     const amount = parseUsdc(gross);
@@ -834,6 +1021,8 @@ function PolicyForm({
       const amount = parseUsdc(gross),
         trigger = parseUsdc(threshold);
       validatePolicy(amount, trigger);
+      if (!chains.some((c) => c.chainId === preferred))
+        throw new Error('Select a registered preferred chain.');
       void submit({
         kind: 'configure',
         preferredChainId: preferred,
@@ -848,7 +1037,10 @@ function PolicyForm({
   };
   return (
     <form onSubmit={onSubmit}>
-      <fieldset disabled={!enabled}>
+      {chains.length === 0 && (
+        <p>Register a chain on Lasna to configure Sweep.</p>
+      )}
+      <fieldset disabled={!enabled || chains.length === 0}>
         <div className="form-grid">
           <label>
             Preferred chain
@@ -856,7 +1048,12 @@ function PolicyForm({
               value={preferred}
               onChange={(e) => setPreferred(Number(e.target.value))}
             >
-              {s.config.chains.map((c) => (
+              {preferred === 0 && (
+                <option value={0} disabled>
+                  Select a registered chain
+                </option>
+              )}
+              {chains.map((c) => (
                 <option value={c.chainId} key={c.chainId}>
                   {c.name}
                 </option>
@@ -893,7 +1090,7 @@ function PolicyForm({
           </span>
         </div>
         <div className="policy-chains">
-          {s.config.chains.map((c) => (
+          {chains.map((c) => (
             <div key={c.chainId}>
               <strong>{c.name}</strong>
               <label className="checkbox-label">
@@ -926,7 +1123,6 @@ function PolicyForm({
     </form>
   );
 }
-type Send = (action: TreasuryAction) => Promise<void>;
 function Settlement({
   snapshot: s,
   authorized,
@@ -1012,116 +1208,36 @@ function Settlement({
     </Card>
   );
 }
-function Recovery({
-  snapshot: s,
-  enabled,
-  act,
-}: {
-  snapshot: TreasurySnapshot;
-  enabled: boolean;
-  act: Send;
-}) {
-  return (
-    <>
-      <Card className="panel">
-        <h2>Restore delivery</h2>
-        <p>
-          Check native balances, fee reserves, and outstanding debt across
-          routers.
-        </p>
-        <Table aria-label="Router funding" className="balances-table">
-          <TableHeader>
-            <TableRow>
-              <TableHead>Network</TableHead>
-              <TableHead>Native balance</TableHead>
-              <TableHead>Fee reserve</TableHead>
-              <TableHead>Debt</TableHead>
-              <TableHead>
-                <span className="sr-only">Actions</span>
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {s.config.chains.map((c) => {
-              const b = s.balances.find((b) => b.chainId === c.chainId);
-              return (
-                <TableRow key={c.chainId}>
-                  <TableCell className="font-medium">{c.name}</TableCell>
-                  <TableCell className="money">
-                    {known(b?.native, true)}
-                  </TableCell>
-                  <TableCell className="money">
-                    {known(b?.feeReserve, true)}
-                  </TableCell>
-                  <TableCell className="money">
-                    {known(b?.debt, true)}
-                  </TableCell>
-                  <TableCell>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={
-                        !enabled ||
-                        b?.debt.kind !== 'known' ||
-                        b.debt.value === 0n
-                      }
-                      onClick={() =>
-                        void act({ kind: 'coverDebt', chainId: c.chainId })
-                      }
-                    >
-                      Clear debt on {c.name}
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
-      </Card>
-      <Card className="panel">
-        <h2>Recover a local payout</h2>
-        <p>Claim a committed unpaid entitlement from Settlement.</p>
-      </Card>
-      <Card className="panel">
-        <h2>Recover accounting</h2>
-        <p>Request an authenticated balance report for the affected chain.</p>
-        <div className="action-row">
-          {s.config.chains.map((c) => (
-            <Button
-              key={c.chainId}
-              variant="outline"
-              disabled={!enabled}
-              onClick={() =>
-                void act({ kind: 'reconcile', chainId: c.chainId })
-              }
-            >
-              Reconcile {c.name}
-            </Button>
-          ))}
-        </div>
-      </Card>
-    </>
-  );
-}
-
 function ExportHistory({
   snapshot: s,
   facilitatorUrl,
+  paymentMetadata,
   now,
 }: {
   snapshot: TreasurySnapshot;
   facilitatorUrl: string;
+  paymentMetadata: DashboardProps['paymentMetadata'];
   now: number;
 }) {
   const [copied, setCopied] = useState<string>();
   const [copyError, setCopyError] = useState<string>();
   let payment: string | undefined;
   try {
+    if (paymentMetadata === null) throw new Error('Token metadata pending');
+    const config = paymentMetadata
+      ? {
+          ...s.config,
+          chains: s.config.chains.map((c) => ({
+            ...c,
+            ...paymentMetadata.get(c.chainId),
+          })),
+        }
+      : s.config;
     payment = JSON.stringify(
       {
-        revision: s.config.revision.toString(),
-        fetchedAt: s.config.fetchedAt,
-        accepts: paymentOptions(s.config, now),
+        revision: config.revision.toString(),
+        fetchedAt: config.fetchedAt,
+        accepts: paymentOptions(config, now),
         facilitatorUrl,
       },
       null,
@@ -1144,7 +1260,11 @@ function ExportHistory({
     <>
       <Card className="panel">
         <h2>Payment configuration</h2>
-        {payment === undefined ? (
+        {paymentMetadata === null ? (
+          <p role="status">
+            Payment export requires verified USDC signing metadata.
+          </p>
+        ) : payment === undefined ? (
           <p role="alert">Configuration stale or unavailable</p>
         ) : (
           <>

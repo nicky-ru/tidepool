@@ -67,7 +67,9 @@ describe('treasury permissions and exact state', () => {
     expect(await screen.findByText('Partially unavailable')).toBeVisible();
     expect(screen.getAllByText('9.990000').length).toBeGreaterThan(0);
     expect(screen.getAllByText('Unavailable').length).toBeGreaterThan(0);
-    expect(screen.getByText(/Maker funds belong to the maker/)).toBeVisible();
+    expect(
+      screen.getByText(/Merchant vault withdrawals draw from free USDC/),
+    ).toBeVisible();
   });
   test('withdrawal uses the local reservation when coordinator accounting differs', async () => {
     const { adapter } = setup('waiting', true, (s) => {
@@ -244,8 +246,12 @@ describe('configuration and recovery', () => {
     expect(
       screen.getByRole('heading', { name: 'Recover accounting' }),
     ).toBeVisible();
+    const base = screen.getByRole('row', { name: /Base Sepolia/ });
     expect(
-      screen.getByRole('button', { name: 'Clear debt on Base Sepolia' }),
+      within(base).getByRole('button', { name: 'Pay from wallet' }),
+    ).toBeDisabled();
+    expect(
+      within(base).getByRole('button', { name: 'Pay from contract balance' }),
     ).toBeDisabled();
     fireEvent.click(
       screen.getByRole('button', { name: 'Reconcile Unichain Sepolia' }),

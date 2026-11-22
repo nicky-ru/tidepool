@@ -20,7 +20,7 @@ import {
   createViemTreasuryAdapter,
   type StaticChainMetadata,
 } from './viem-adapter.js';
-import { hashMatch, type MatchTerms } from './protocol.js';
+import { hashMatch, paymentOptions, type MatchTerms } from './protocol.js';
 const address = (n: number): Address => `0x${n.toString(16).padStart(40, '0')}`;
 const hash = (n: number) => toHex(n, { size: 32 });
 const coordinatorId = 5318007;
@@ -36,7 +36,7 @@ const chainDefinition = (id: number) =>
     nativeCurrency: { name: 'Test Ether', symbol: 'ETH', decimals: 18 },
     rpcUrls: { default: { http: ['http://127.0.0.1:0'] } },
   });
-function harness() {
+function harness(withManifest = false) {
   const metadata: StaticChainMetadata[] = ids.map((chainId, i) => ({
     chainId,
     name: `Simulation ${chainId}`,
@@ -64,6 +64,15 @@ function harness() {
     merchantReserved: 10_000_000n,
     makerReserved: 0n,
   }));
+  if (withManifest) {
+    metadata[0]!.router = views[0]!.router;
+    metadata.push({
+      ...metadata[0]!,
+      chainId: 31337,
+      network: 'eip155:31337',
+      router: address(900),
+    });
+  }
   const terms: MatchTerms = {
     coordinatorChainId: BigInt(coordinatorId),
     coordinator,
@@ -368,6 +377,24 @@ describe('real viem adapter over controlled JSON-RPC transport', () => {
     views[0]!.token = address(100);
     const snapshot = await adapter.read();
     expect(snapshot.balances[0]!.merchant.kind).toBe('unavailable');
+  });
+  test('manifest deployment identities cannot replace registered payment routes', async () => {
+    const { adapter, views, state } = harness(true);
+    const snapshot = await adapter.read();
+    expect(snapshot.config.chains.at(-1)).toMatchObject({
+      chainId: 31337,
+      readiness: 'UNREGISTERED',
+      acceptedForPayments: false,
+    });
+    expect(paymentOptions(snapshot.config, 1_000)).toHaveLength(ids.length);
+    expect((await adapter.readConfiguration()).chains).toHaveLength(ids.length);
+    await expect(
+      adapter.submit({ kind: 'registerChain', chainId: 31337 }, merchant),
+    ).rejects.toThrow('Only the operator');
+    expect(state.walletRequests).toEqual([]);
+
+    views[0]!.router = address(901);
+    await expect(adapter.read()).rejects.toThrow('Registered router differs');
   });
   test('routes reconciliation to coordinator and withdrawal to the proper local owner vault', async () => {
     const { adapter, state, views } = harness();

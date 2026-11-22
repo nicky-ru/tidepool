@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline';
 
 export async function withDashboardFixture(
   runTest: (url: string) => Promise<void>,
+  mode: 'settlement' | 'onboarding' = 'settlement',
 ) {
   const cwd = new URL('../', import.meta.url);
   const require = createRequire(new URL('package.json', cwd));
@@ -18,7 +19,11 @@ export async function withDashboardFixture(
       'run',
       'scripts/dashboard-fixture.ts',
     ],
-    { cwd, stdio: ['ignore', 'pipe', 'pipe'] },
+    {
+      cwd,
+      env: { ...process.env, DASHBOARD_FIXTURE_MODE: mode },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
   );
   const closed = new Promise<void>((resolve) =>
     child.once('close', () => resolve()),

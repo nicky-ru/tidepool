@@ -11,7 +11,9 @@
     "@reactive402/config-ts": "workspace:*"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./testnet": "./src/testnet.ts",
+    "./testnet-server": "./src/testnet-server.ts"
   },
   "dependencies": {
     "viem": "2.57.20"

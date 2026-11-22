@@ -6,15 +6,24 @@ import {
   type ServerResponse,
 } from 'node:http';
 import { json } from 'node:stream/consumers';
-import { createThresholdFixture } from '../test-support/threshold-fixture.js';
+import { isHash, parseEther, type Hex } from 'viem';
+import {
+  createThresholdFixture,
+  mined,
+} from '../test-support/threshold-fixture.js';
 
 const releases: (() => void | Promise<void>)[] = [];
-const fixture = await createThresholdFixture((release) =>
-  releases.push(release),
+const onboarding = process.env.DASHBOARD_FIXTURE_MODE === 'onboarding';
+const fixture = await createThresholdFixture(
+  (release) => releases.push(release),
+  { emptyRegistry: onboarding },
 );
-const { prepares } = await fixture.buyThreshold();
-const match = await fixture.current();
-const commits = await fixture.prepare(prepares, match);
+async function openSettlement() {
+  const { prepares } = await fixture.buyThreshold();
+  const match = await fixture.current();
+  return { match, commits: await fixture.prepare(prepares, match) };
+}
+const active = onboarding ? undefined : await openSettlement();
 const providers = new Map(
   [fixture.lasna, ...fixture.routes].map(({ chainId, provider }) => [
     chainId,
@@ -30,6 +39,7 @@ const deployment = {
     ...chain,
     startBlock: chain.startBlock.toString(),
   })),
+  ...(onboarding ? { roles: fixture.roles } : {}),
 };
 const readMethods = new Set([
   'eth_blockNumber',
@@ -38,6 +48,7 @@ const readMethods = new Set([
   'eth_getBalance',
   'eth_getBlockByNumber',
   'eth_getLogs',
+  'eth_getTransactionReceipt',
 ]);
 
 function send(response: ServerResponse, status: number, body: unknown) {
@@ -49,8 +60,9 @@ function send(response: ServerResponse, status: number, body: unknown) {
 }
 
 async function settle() {
-  for (const commit of commits) {
-    const { next } = await fixture.pay(commit, match.id);
+  assert(active);
+  for (const commit of active.commits) {
+    const { next } = await fixture.pay(commit, active.match.id);
     assert.equal(next.length, 0);
   }
   assert.equal((await fixture.adapter.read()).current, null);
@@ -63,10 +75,37 @@ async function handle(request: IncomingMessage, response: ServerResponse) {
     send(response, 200, deployment);
     return;
   }
-  if (request.method === 'POST' && request.url === '/settle') {
+  if (request.method === 'POST' && request.url === '/settle' && active) {
     settlement ??= settle();
     await settlement;
-    send(response, 200, { matchId: match.id });
+    send(response, 200, { matchId: active.match.id });
+    return;
+  }
+  if (onboarding && request.method === 'POST' && request.url === '/relay') {
+    // Test-controlled delivery lets the UI observe an on-chain registration
+    // receipt while the coordinator is still waiting for authenticated reports.
+    const body: unknown = await json(request);
+    assert(typeof body === 'string' && isHash(body));
+    await fixture.drainSetup(body);
+    send(response, 200, {});
+    return;
+  }
+  if (onboarding && request.method === 'POST' && request.url === '/debt') {
+    const { preferred, source } = fixture;
+    for (const route of [preferred, source]) {
+      await mined(
+        route.client,
+        await route.proxy.write.setDebt([
+          route.router.address,
+          parseEther('0.01'),
+        ]),
+      );
+    }
+    await preferred.testClient.setBalance({
+      address: preferred.router.address,
+      value: parseEther('0.02'),
+    });
+    send(response, 200, {});
     return;
   }
   const rpcChain = request.url?.match(/^\/rpc\/(\d+)$/);
@@ -82,14 +121,22 @@ async function handle(request: IncomingMessage, response: ServerResponse) {
     params?: unknown[];
   };
   const envelope = { jsonrpc: '2.0', id: rpc.id ?? null };
-  if (!rpc.method || !readMethods.has(rpc.method)) {
+  if (
+    !rpc.method ||
+    (!readMethods.has(rpc.method) &&
+      !(onboarding && rpc.method === 'eth_sendTransaction'))
+  ) {
     send(response, 200, {
       ...envelope,
-      error: { code: -32601, message: 'Fixture RPC supports reads only' },
+      error: { code: -32601, message: 'Fixture RPC method unavailable' },
     });
     return;
   }
   try {
+    if (rpc.method === 'eth_sendTransaction') {
+      const [transaction] = (rpc.params ?? []) as [{ chainId: Hex }];
+      assert(Number(transaction?.chainId) === Number(rpcChain?.[1]));
+    }
     const result: unknown = await provider.request({
       method: rpc.method,
       params: rpc.params ?? [],

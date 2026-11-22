@@ -1,18 +1,17 @@
-import { expect, test as base } from '@playwright/test';
+import { expect, test as base, type Page } from '@playwright/test';
 import { withDashboardFixture } from '../packages/contracts/test-support/dashboard-process.js';
 
-const test = base.extend<{ fixtureUrl: string }>({
+const test = base.extend<{ fixtureUrl: string; onboardingFixtureUrl: string }>({
   // eslint-disable-next-line no-empty-pattern -- Playwright requires destructured fixture dependencies.
   fixtureUrl: async ({}, use) => withDashboardFixture(use),
+  // eslint-disable-next-line no-empty-pattern -- Playwright requires destructured fixture dependencies.
+  onboardingFixtureUrl: async ({}, use) =>
+    withDashboardFixture(use, 'onboarding'),
 });
 
 test.describe.configure({ timeout: 60_000 });
 
-test('dashboard reads a committed Sweep and its completed payout from local contracts', async ({
-  fixtureUrl,
-  page,
-  request,
-}) => {
+async function routeFixture(page: Page, fixtureUrl: string) {
   await page.route(
     /\/__integration\/(?:deployment|rpc\/\d+)$/,
     async (route) => {
@@ -26,6 +25,14 @@ test('dashboard reads a committed Sweep and its completed payout from local cont
       await route.fulfill({ response });
     },
   );
+}
+
+test('dashboard reads a committed Sweep and its completed payout from local contracts', async ({
+  fixtureUrl,
+  page,
+  request,
+}) => {
+  await routeFixture(page, fixtureUrl);
   await page.goto('/integrated-dashboard.html');
   await expect(
     page.getByText('Local Hardhat integration', { exact: true }),
@@ -41,12 +48,13 @@ test('dashboard reads a committed Sweep and its completed payout from local cont
   await expect(
     preferred.getByText('9.950000 reserved', { exact: true }),
   ).toBeVisible();
-  await expect(preferred.getByRole('cell').nth(1)).toHaveText(
-    /^0\.000000\s*Coordinator estimate: 0\.000000$/,
-  );
-  await expect(secondary.getByRole('cell').nth(1)).toHaveText(
-    /^0\.000000\s*Coordinator estimate: 0\.000000$/,
-  );
+  for (const row of [preferred, secondary]) {
+    const merchant = row.getByRole('cell').nth(1);
+    await expect(merchant).toHaveText(/^0\.000000/);
+    await expect(
+      merchant.getByText('Coordinator estimate: 0.000000', { exact: true }),
+    ).toBeVisible();
+  }
 
   await page.getByRole('button', { name: 'Settlement', exact: true }).click();
   await expect(
@@ -75,11 +83,335 @@ test('dashboard reads a committed Sweep and its completed payout from local cont
   ).toBeVisible();
 
   await page.getByRole('button', { name: 'Overview', exact: true }).click();
-  await expect(preferred.getByRole('cell').nth(1)).toHaveText(
-    /^9\.950000\s*Coordinator estimate: 9\.950000$/,
-  );
-  await expect(source.getByRole('cell').nth(3)).toHaveText(
-    /^10\.000000\s*Coordinator estimate: 10\.000000\s*0\.000000 reserved$/,
-  );
+  const merchant = preferred.getByRole('cell').nth(1);
+  await expect(merchant).toHaveText(/^9\.950000/);
+  await expect(
+    merchant.getByText('Coordinator estimate: 9.950000', { exact: true }),
+  ).toBeVisible();
+  const maker = source.getByRole('cell').nth(3);
+  await expect(maker).toHaveText(/^10\.000000/);
+  await expect(
+    maker.getByText('Coordinator estimate: 10.000000', { exact: true }),
+  ).toBeVisible();
+  await expect(
+    maker.getByText('0.000000 reserved', { exact: true }),
+  ).toBeVisible();
   await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('admitted wallets onboard an empty registry and recover test fee funding in the browser', async ({
+  onboardingFixtureUrl: fixtureUrl,
+  page,
+  request,
+}) => {
+  test.setTimeout(120_000);
+  const release = await request.get(new URL('/deployment', fixtureUrl).href);
+  await expect(release).toBeOK();
+  const { roles } = (await release.json()) as {
+    roles: Record<'merchant' | 'maker' | 'operator', string>;
+  };
+
+  await page.addInitScript(() => {
+    let account = '0x1000000000000000000000000000000000000000';
+    let chainId = '0x1';
+    let connected = false;
+    let rejectSwitch = false;
+    const networkIds = new Set(['0x1']);
+    const listeners = new Map<string, Set<(value: unknown) => void>>();
+    const sent: { chainId: number; hash: string }[] = [];
+    function emit(name: string, value: unknown) {
+      for (const listener of listeners.get(name) ?? []) listener(value);
+    }
+    const provider = {
+      on(name: string, listener: (value: unknown) => void) {
+        if (!listeners.has(name)) listeners.set(name, new Set());
+        listeners.get(name)?.add(listener);
+      },
+      removeListener(name: string, listener: (value: unknown) => void) {
+        listeners.get(name)?.delete(listener);
+      },
+      async request({
+        method,
+        params,
+      }: {
+        method: string;
+        params?: unknown[];
+      }) {
+        const requested = params?.[0] as { chainId: string } | undefined;
+        switch (method) {
+          case 'eth_requestAccounts':
+            connected = true;
+            return [account];
+          case 'eth_accounts':
+            return connected ? [account] : [];
+          case 'eth_chainId':
+            return chainId;
+          case 'wallet_switchEthereumChain':
+            if (rejectSwitch) {
+              rejectSwitch = false;
+              throw Object.assign(
+                new Error('Local wallet declined network switch'),
+                {
+                  code: 4001,
+                },
+              );
+            }
+            if (!requested || !networkIds.has(requested.chainId)) {
+              throw Object.assign(new Error('Unknown wallet network'), {
+                code: 4902,
+              });
+            }
+            chainId = requested.chainId;
+            emit('chainChanged', chainId);
+            return null;
+          case 'wallet_addEthereumChain':
+            if (!requested) throw new Error('Missing chain');
+            networkIds.add(requested.chainId);
+            return null;
+          case 'eth_sendTransaction': {
+            const transaction = requested as { chainId: string; from: string };
+            if (
+              !connected ||
+              transaction.from.toLowerCase() !== account.toLowerCase() ||
+              transaction.chainId !== chainId ||
+              chainId === '0x1'
+            )
+              throw new Error('Wrong account or network');
+            const response = await fetch(
+              `/__integration/rpc/${Number(chainId)}`,
+              {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+              },
+            );
+            const rpc = (await response.json()) as {
+              result?: string;
+              error?: { message: string };
+            };
+            if (!rpc.result) throw new Error(rpc.error?.message ?? 'No hash');
+            sent.push({ chainId: Number(chainId), hash: rpc.result });
+            return rpc.result;
+          }
+          default:
+            throw new Error(`Unexpected injected wallet call ${method}`);
+        }
+      },
+    };
+    Object.assign(window, {
+      ethereum: provider,
+      fixtureWallet: {
+        sent,
+        select(address: string) {
+          account = address;
+          emit('accountsChanged', [account]);
+        },
+        rejectNetworkOnce() {
+          rejectSwitch = true;
+        },
+      },
+    });
+  });
+
+  await routeFixture(page, fixtureUrl);
+  await page.goto('/integrated-dashboard.html?onboarding');
+  const balanceRow = (chainId: number) =>
+    page
+      .getByRole('table', { name: 'Chain balances' })
+      .getByRole('row', { name: new RegExp(`Local chain ${chainId}`) });
+  const createVault = (chainId: number) =>
+    balanceRow(chainId).getByRole('button', { name: 'Create vault' });
+  const sentTransactions = () =>
+    page.evaluate(
+      () =>
+        (
+          Reflect.get(window, 'fixtureWallet') as {
+            sent: { chainId: number; hash: string }[];
+          }
+        ).sent,
+    );
+  let sentCount = 0;
+  const confirmedReceipt = page.getByRole('status').filter({
+    hasText: 'Transaction confirmed',
+  });
+  async function confirm(chainId: number) {
+    sentCount++;
+    await expect
+      .poll(async () => (await sentTransactions()).length)
+      .toBe(sentCount);
+    const tx = (await sentTransactions()).at(-1)!;
+    expect(tx.chainId).toBe(chainId);
+    await expect(confirmedReceipt).toBeVisible();
+    await expect(confirmedReceipt.getByTitle(tx.hash)).toBeVisible();
+    return tx.hash;
+  }
+  async function relay(hash: string) {
+    await expect(
+      await request.post(new URL('/relay', fixtureUrl).href, {
+        data: JSON.stringify(hash),
+        headers: { 'content-type': 'application/json' },
+      }),
+    ).toBeOK();
+    await page.getByRole('button', { name: /Refresh state/ }).click();
+  }
+  async function selectRole(role: keyof typeof roles) {
+    await page.evaluate((address) => {
+      (
+        Reflect.get(window, 'fixtureWallet') as { select(a: string): void }
+      ).select(address);
+    }, roles[role]);
+  }
+  const coordinatorId = 5318007;
+  const preferredId = 84532;
+  const sourceId = 1301;
+  const routeIds = [preferredId, sourceId, 11155111];
+
+  await expect(
+    page.getByText('Local Hardhat onboarding', { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText('0 of 3 ready', { exact: true })).toBeVisible();
+  for (const chainId of routeIds)
+    await expect(
+      balanceRow(chainId).getByText('unregistered', { exact: true }),
+    ).toBeVisible();
+  await page.getByRole('button', { name: 'Connect wallet' }).click();
+  await expect(page.getByText(/admitted participant/)).toBeVisible();
+  await expect(createVault(sourceId)).toHaveCount(0);
+
+  await selectRole('merchant');
+  await expect(createVault(sourceId)).toBeEnabled();
+  await page.evaluate(() => {
+    (
+      Reflect.get(window, 'fixtureWallet') as { rejectNetworkOnce(): void }
+    ).rejectNetworkOnce();
+  });
+  await createVault(sourceId).click();
+  await expect(page.getByRole('alert')).toBeVisible();
+  expect(await sentTransactions()).toHaveLength(0);
+
+  for (const role of ['merchant', 'maker'] as const) {
+    await selectRole(role);
+    for (const chainId of routeIds) {
+      await createVault(chainId).click();
+      await confirm(chainId);
+      await expect(createVault(chainId)).toHaveCount(0);
+    }
+  }
+
+  for (const [role, chainId, amount, column] of [
+    ['merchant', sourceId, '9.99', 1],
+    ['maker', preferredId, '9.95', 3],
+  ] as const) {
+    await selectRole(role);
+    await page.getByLabel('Deposit chain').selectOption(String(chainId));
+    await page.getByLabel('Deposit amount (USDC)').fill(amount);
+    await page
+      .getByRole('button', { name: 'Deposit USDC', exact: true })
+      .click();
+    await confirm(chainId);
+    await expect(
+      balanceRow(chainId).getByRole('cell').nth(column),
+    ).toContainText(`${amount}0000`);
+  }
+
+  await selectRole('operator');
+  const register = (id: number) =>
+    balanceRow(id).getByRole('button', { name: 'Register chain' });
+  for (const chainId of routeIds) {
+    await register(chainId).click();
+    const hash = await confirm(coordinatorId);
+    await expect(
+      balanceRow(chainId).getByText(/waiting for authenticated snapshots/i),
+    ).toBeVisible();
+    await expect(
+      balanceRow(chainId).getByText('ready', { exact: true }),
+    ).toHaveCount(0);
+    await relay(hash);
+    await expect(
+      balanceRow(chainId).getByText('ready', { exact: true }),
+    ).toBeVisible();
+  }
+  await expect(
+    balanceRow(sourceId).getByText(/Coordinator estimate:\s*9\.990000/),
+  ).toBeVisible();
+  await expect(
+    balanceRow(preferredId).getByText(/Coordinator estimate:\s*9\.950000/),
+  ).toBeVisible();
+
+  await selectRole('merchant');
+  await page
+    .getByRole('button', { name: 'Configuration', exact: true })
+    .click();
+  await page.getByLabel('Preferred chain').selectOption(String(preferredId));
+  await page.getByLabel('Gross lot (USDC)').fill('10');
+  await page.getByLabel('Sweep threshold (USDC)').fill('10');
+  for (const chainId of routeIds) {
+    await page.getByLabel(`Accept payments on Local chain ${chainId}`).check();
+    await page.getByLabel(`Enable Sweep on Local chain ${chainId}`).check();
+  }
+  await page.getByRole('button', { name: /Save policy/ }).click();
+  const policyHash = await confirm(coordinatorId);
+  const resume = page.getByRole('button', { name: 'Resume sweep' });
+  await expect(resume).toBeDisabled();
+  const openPaymentExport = () =>
+    page.getByRole('button', { name: 'Export & history', exact: true }).click();
+  await openPaymentExport();
+  const paymentExport = page.getByLabel('Payment configuration');
+  await expect(paymentExport).toHaveValue(/"accepts": \[\]/);
+  await page
+    .getByRole('button', { name: 'Configuration', exact: true })
+    .click();
+  await relay(policyHash);
+  await resume.click();
+  await confirm(coordinatorId);
+  await expect(page.getByText('Sweep running', { exact: true })).toBeVisible();
+  expect(await sentTransactions()).toHaveLength(13);
+  await openPaymentExport();
+  const paymentOptions = (
+    JSON.parse(await paymentExport.inputValue()) as {
+      accepts: { network: string; amount: string }[];
+    }
+  ).accepts;
+  expect(paymentOptions.map(({ network }) => network).sort()).toEqual(
+    routeIds.map((id) => `eip155:${id}`).sort(),
+  );
+  expect(paymentOptions.every(({ amount }) => amount === '10000')).toBe(true);
+
+  await expect(await request.post(new URL('/debt', fixtureUrl).href)).toBeOK();
+  await selectRole('operator');
+  await page.getByRole('button', { name: 'Recovery', exact: true }).click();
+  await page.getByRole('button', { name: /Refresh state/ }).click();
+  const fundingRow = (chainId: number) =>
+    page.getByRole('row', {
+      name: new RegExp(`Local chain ${chainId}`),
+    });
+  const coverFromContract = (id: number) =>
+    fundingRow(id).getByRole('button', { name: /Pay from contract balance/ });
+  const debt = (id: number) => fundingRow(id).getByRole('cell').nth(4);
+  await expect(coverFromContract(sourceId)).toBeDisabled();
+  await expect(debt(sourceId)).toHaveText('0.01 ETH');
+  await coverFromContract(preferredId).click();
+  await confirm(preferredId);
+  await expect(confirmedReceipt).toContainText('Debt before signing 0.01 ETH');
+  await expect(debt(preferredId)).toHaveText('0 ETH');
+  await expect(fundingRow(preferredId).getByRole('cell').nth(2)).toHaveText(
+    '0.01 ETH',
+  );
+  await fundingRow(sourceId)
+    .getByRole('button', { name: /Pay from wallet/ })
+    .click();
+  await confirm(sourceId);
+  await expect(confirmedReceipt).toContainText('0.01 ETH');
+  await expect(debt(sourceId)).toHaveText('0 ETH');
+
+  await page.getByLabel('Funding network').selectOption(String(coordinatorId));
+  await page.getByLabel('Funding amount').fill('0.2');
+  await page.getByRole('button', { name: 'Top up reserve' }).click();
+  await confirm(coordinatorId);
+  await expect(confirmedReceipt).toContainText('0.2 ETH');
+  await expect(confirmedReceipt).toContainText('Local chain 5318007');
+  await expect(confirmedReceipt).toContainText('Target');
+  await expect(fundingRow(coordinatorId).getByRole('cell').nth(3)).toHaveText(
+    '0.2 ETH',
+  );
 });
