@@ -43,11 +43,19 @@ export function makeViemNetworkSigner(
       }),
     broadcast: (raw) =>
       client.sendRawTransaction({ serializedTransaction: raw }),
-    receipt: async (hash) => {
+    receipt: async (hash, paymentKey) => {
       const r = await client.waitForTransactionReceipt({
         hash,
         timeout: 15000,
         retryCount: 0,
+      });
+      await store.recordSponsorship?.(paymentKey, {
+        chainId,
+        transactionHash: hash,
+        blockNumber: r.blockNumber.toString(),
+        blockHash: r.blockHash,
+        nativeFee: (r.gasUsed * r.effectiveGasPrice).toString(),
+        status: r.status,
       });
       return { status: r.status, logs: r.logs };
     },

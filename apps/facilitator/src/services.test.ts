@@ -241,3 +241,101 @@ test('HTTP authorization, body validation and sponsorship scoping', async () => 
   expect(await res.json()).toMatchObject({ isValid: false });
   expect(net.sent).toHaveLength(0);
 });
+
+test('merchant credentials scope discovery, payment sponsorship and durable replay', async () => {
+  const { store } = db();
+  const state = fixture();
+  state.config.fetchedAt = Date.now();
+  const [routeA, routeB] = paymentOptions(state.config, Date.now());
+  const first = `0x${'17'.repeat(32)}` as const;
+  const second = `0x${'28'.repeat(32)}` as const;
+  const deploymentId = `0x${'39'.repeat(32)}`;
+  const scope = (option: PaymentRequirements, merchantId: Hex) => ({
+    ...option,
+    extra: { ...option.extra, merchantId, deploymentId, endpointId: 'report' },
+  });
+  const a = scope(routeA!, first);
+  const b = scope(routeB!, second);
+  const network = transport();
+  const broadcaster = new DurableBroadcaster(
+    store,
+    Number(a.network.split(':')[1]),
+    testSponsor.address,
+    network.raw,
+  );
+  let accepting = true;
+  const engine = new FacilitatorEngine(
+    store,
+    async () => {
+      throw new Error('Legacy registry is disabled');
+    },
+    [
+      {
+        network: a.network,
+        signer: (key) => durableSigner(reads(a.asset as Hex), broadcaster, key),
+      },
+      {
+        network: b.network,
+        signer: (key) => durableSigner(reads(b.asset as Hex), broadcaster, key),
+      },
+    ],
+    Date.now,
+    {
+      deploymentId,
+      routes: async (id) => (id === first ? (accepting ? [a] : []) : [b]),
+    },
+  );
+  const firstKey = 'first-merchant-facilitator-key';
+  const secondKey = 'second-merchant-facilitator-key';
+  const app = createFacilitatorApp(
+    engine,
+    new Map([
+      [first, firstKey],
+      [second, secondKey],
+    ]),
+  );
+  const server = await new Promise<Server>((resolve) => {
+    const server = app.listen(0, '127.0.0.1', () => resolve(server));
+  });
+  cleanup.push(
+    () =>
+      new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      ),
+  );
+  const address = server.address();
+  if (!address || typeof address === 'string')
+    throw new Error('Missing facilitator listener');
+  const url = 'http://127.0.0.1:' + address.port;
+  const request = (key: string, route: string, body?: unknown) =>
+    fetch(url + route, {
+      method: body ? 'POST' : 'GET',
+      headers: {
+        authorization: 'Bearer ' + key,
+        'content-type': 'application/json',
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+  expect(await (await request(secondKey, '/supported')).json()).toMatchObject({
+    kinds: [{ network: b.network }],
+  });
+  const payload = await signedTestPayment(a);
+  const body = { paymentPayload: payload, paymentRequirements: a };
+  expect(
+    await (await request(secondKey, '/verify', body)).json(),
+  ).toMatchObject({ isValid: false });
+  expect((await request(secondKey, '/lookup', body)).ok).toBe(false);
+  const paid = await request(firstKey, '/settle', body);
+  expect(await paid.json()).toMatchObject({
+    success: true,
+    network: a.network,
+  });
+  accepting = false;
+  expect(await (await request(firstKey, '/lookup', body)).json()).toMatchObject(
+    { result: { success: true, network: a.network } },
+  );
+  expect(await (await request(firstKey, '/settle', body)).json()).toMatchObject(
+    { success: true, network: a.network },
+  );
+  expect(network.sent).toHaveLength(1);
+});

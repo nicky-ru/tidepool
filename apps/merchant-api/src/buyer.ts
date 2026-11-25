@@ -1,3 +1,8 @@
+import { readFile } from 'node:fs/promises';
+import {
+  PooledAcceptance,
+  pooledServiceEnvironment,
+} from '@reactive402/shared/pooled';
 import {
   decodePaymentResponseHeader,
   wrapFetchWithPayment,
@@ -15,6 +20,12 @@ interface ExpectedPayment {
   maximum: bigint;
   exact?: boolean;
   domain?: { name: string; version: string };
+  scope?: {
+    deploymentId: Hex;
+    merchantId: Hex;
+    endpointId: string;
+    revision: string;
+  };
 }
 
 export async function buyReport(
@@ -29,7 +40,7 @@ export async function buyReport(
     new ExactEvmScheme(privateKeyToAccount(key)),
   );
   if (expectedPayment) {
-    const { asset, payTo, maximum, exact, domain } = expectedPayment;
+    const { asset, payTo, maximum, exact, domain, scope } = expectedPayment;
     client.setSpendControls({
       allowedAssets: [
         { network, asset, maxAmountPerPayment: maximum.toString() },
@@ -44,7 +55,12 @@ export async function buyReport(
           (!exact || requirement.amount === maximum.toString()) &&
           (!domain ||
             (requirement.extra?.name === domain.name &&
-              requirement.extra?.version === domain.version)),
+              requirement.extra?.version === domain.version)) &&
+          (!scope ||
+            (requirement.extra?.merchantId === scope.merchantId &&
+              requirement.extra?.deploymentId === scope.deploymentId &&
+              requirement.extra?.endpointId === scope.endpointId &&
+              requirement.extra?.revision === scope.revision)),
       ),
     );
   }
@@ -66,7 +82,43 @@ if (process.argv[1]?.endsWith('/buyer.ts')) {
     throw new Error('Supply disposable BUYER_PRIVATE_KEY locally');
   const testnet = await loadTestnetTreasury();
   let expected: ExpectedPayment | undefined;
-  if (testnet) {
+  if (process.env.POOLED_DEPLOYMENT) {
+    if (testnet) throw new Error('Choose one deployment');
+    const { deployment, clients, loadEndpoint } =
+      await pooledServiceEnvironment(
+        process.env,
+        (path) => readFile(path, 'utf8'),
+        false,
+      );
+    const resource = new URL(url);
+    if (
+      resource.protocol !== 'http:' ||
+      !['127.0.0.1', 'localhost'].includes(resource.hostname)
+    )
+      throw new Error('Local pooled buyer requires loopback');
+    const merchantId = /^\/merchants\/(0x[0-9a-fA-F]{64})\/report$/.exec(
+      resource.pathname,
+    )?.[1] as Hex | undefined;
+    if (!merchantId) throw new Error('Choose a merchant report path');
+    const acceptance = new PooledAcceptance(
+      deployment,
+      clients,
+      loadEndpoint,
+      () => undefined,
+    );
+    const route = (await acceptance.read(merchantId)).accepts.find(
+      ({ network }) => network === `eip155:${chainId}`,
+    );
+    if (!route) throw new Error('Merchant payment chain is unavailable');
+    expected = {
+      asset: route.asset,
+      payTo: route.payTo,
+      maximum: PURCHASE_AMOUNT,
+      exact: true,
+      domain: route.extra,
+      scope: route.extra,
+    };
+  } else if (testnet) {
     const config = await testnet.adapter.readConfiguration();
     const route = paymentOptions(config, Date.now()).find(
       ({ network }) => network === `eip155:${chainId}`,
@@ -96,7 +148,7 @@ if (process.argv[1]?.endsWith('/buyer.ts')) {
         settlement.network !== `eip155:${chainId}`
       )
         process.exitCode = 1;
-    } else if (testnet) {
+    } else if (testnet || process.env.POOLED_DEPLOYMENT) {
       throw new Error('Paid response missing settlement receipt');
     }
   }

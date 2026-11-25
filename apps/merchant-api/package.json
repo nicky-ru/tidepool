@@ -7,7 +7,8 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc --outDir dist",
     "dev": "tsx src/local.ts",
-    "buyer": "tsx src/buyer.ts"
+    "buyer": "tsx src/buyer.ts",
+    "treasury:pooled-local": "tsx src/pooled-treasury-local.ts"
   },
   "devDependencies": {
     "@reactive402/config-ts": "workspace:*",

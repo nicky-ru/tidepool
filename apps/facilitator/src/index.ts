@@ -7,10 +7,21 @@ export { SqliteCoordinationStore } from './store.js';
 export { DurableBroadcaster, durableSigner } from './signer.js';
 export function createFacilitatorApp(
   engine: FacilitatorEngine,
-  apiKey: string,
+  apiKeys: string | ReadonlyMap<`0x${string}`, string>,
 ) {
-  if (apiKey.length < 24)
-    throw new Error('Facilitator API key must contain at least 24 characters');
+  const credentials =
+    typeof apiKeys === 'string'
+      ? [[undefined, apiKeys] as const]
+      : [...apiKeys.entries()];
+  if (
+    !credentials.length ||
+    credentials.some(([, key]) => key.length < 24) ||
+    new Set(credentials.map(([, key]) => key)).size !== credentials.length ||
+    Boolean(engine.merchants) !== (typeof apiKeys !== 'string')
+  )
+    throw new Error(
+      'Expected distinct, scoped facilitator credentials of at least 24 characters',
+    );
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '24kb' }));
@@ -18,16 +29,26 @@ export function createFacilitatorApp(
     res.json({ status: 'running' });
   });
   app.use(async (req, res, next) => {
-    const actual = Buffer.from(req.get('authorization') ?? ''),
-      expected = Buffer.from(`Bearer ${apiKey}`);
-    if (
-      actual.length !== expected.length ||
-      !timingSafeEqual(actual, expected)
-    ) {
+    const actual = Buffer.from(req.get('authorization') ?? '');
+    const credential = credentials.find(([, key]) => {
+      const expected = Buffer.from(`Bearer ${key}`);
+      return (
+        actual.length === expected.length && timingSafeEqual(actual, expected)
+      );
+    });
+    if (!credential) {
       res.status(401).json({ error: 'unauthorized' });
       return;
     }
-    if (!(await engine.store.rateLimit('authenticated-api', Date.now(), 120))) {
+    const [merchantId] = credential;
+    res.locals.merchantId = merchantId;
+    if (
+      !(await engine.store.rateLimit(
+        merchantId ?? 'authenticated-api',
+        Date.now(),
+        120,
+      ))
+    ) {
       res.status(429).json({ error: 'rate_limit' });
       return;
     }
@@ -35,14 +56,22 @@ export function createFacilitatorApp(
   });
   app.get('/ready', async (_req, res) => {
     try {
-      await engine.readConfig();
+      const merchantId = res.locals.merchantId as `0x${string}` | undefined;
+      if (merchantId && engine.merchants) {
+        if (!(await engine.merchants.routes(merchantId)).length)
+          throw new Error('No ready scopes');
+      } else await engine.readConfig();
       res.json({ ready: true });
     } catch {
       res.status(503).json({ ready: false });
     }
   });
   app.get('/supported', async (_req, res) => {
-    res.json(await engine.getSupported());
+    res.json(
+      await engine.getSupported(
+        res.locals.merchantId as `0x${string}` | undefined,
+      ),
+    );
   });
   for (const action of ['verify', 'settle', 'lookup'] as const)
     app.post(`/${action}`, async (req, res) => {
@@ -55,7 +84,11 @@ export function createFacilitatorApp(
         return;
       }
       res.json(
-        await engine[action](body.paymentPayload, body.paymentRequirements),
+        await engine[action](
+          body.paymentPayload,
+          body.paymentRequirements,
+          res.locals.merchantId as `0x${string}` | undefined,
+        ),
       );
     });
   const errors: ErrorRequestHandler = (_error, _req, res, _next) => {

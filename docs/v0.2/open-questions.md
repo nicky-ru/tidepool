@@ -12,8 +12,8 @@ The x402scan screenshot supplied on 2026-11-22 shows 6.66M transactions, $1.75M 
 
 On 2026-11-22, Circle’s production fee API quoted **Unichain → Base** (domains 10 → 6) at **2 bps for Fast** and **0 bps for Standard**. With forwarding enabled, both returned 53,314 / 53,706 / 55,135 atomic USDC for the low / medium / high forwarding fee. The table applies the medium quote to two batch sizes. Source gas is additional. [Circle route API, live values](https://iris-api.circle.com/v2/burn/USDC/fees/10/6?forward=true) · [Circle fee definitions](https://developers.circle.com/cctp/concepts/fees)
 
-| USDC moved | Fast + forwarding | Standard + forwarding |
-| ---------: | ----------------: | --------------------: |
+| USDC moved |          Fast + forwarding |      Standard + forwarding |
+| ---------: | -------------------------: | -------------------------: |
 |         10 | 0.055706 USDC (55.706 bps) | 0.053706 USDC (53.706 bps) |
 |        100 | 0.073706 USDC (7.3706 bps) | 0.053706 USDC (5.3706 bps) |
 

@@ -63,13 +63,35 @@ function treasuryReport(c: TreasuryConfig) {
     })),
   };
 }
-export function createMerchantApp(options: {
-  config: ConfigReader;
+interface MerchantResourceScope {
+  cacheScope: string;
   facilitator: RecoverableFacilitatorClient;
+  read: () => Promise<{
+    configuration: {
+      revision: string;
+      generatedAt: number;
+      facilitatorUrl: string;
+      accepts: PaymentRequirements[];
+    };
+    body: string;
+  }>;
+}
+
+type MerchantAppOptions = {
   store: ResourceStore;
   facilitatorUrl: string;
-}) {
-  const { config, facilitator, store } = options;
+} & (
+  | {
+      config: ConfigReader;
+      facilitator: RecoverableFacilitatorClient;
+    }
+  | {
+      merchants: ReadonlyMap<string, MerchantResourceScope>;
+    }
+);
+
+export function createMerchantApp(options: MerchantAppOptions) {
+  const { store } = options;
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '24kb' }));
@@ -80,24 +102,62 @@ export function createMerchantApp(options: {
   app.get('/health', (_req, res) => {
     res.json({ status: 'running' });
   });
-  app.get('/ready', async (_req, res) => {
+  const legacyScope: MerchantResourceScope | null =
+    'config' in options
+      ? {
+          cacheScope: '',
+          facilitator: options.facilitator,
+          read: async () => {
+            const c = await options.config.get(true);
+            return {
+              configuration: exportPaymentConfiguration(
+                c,
+                options.facilitatorUrl,
+                options.config.now(),
+              ),
+              body: JSON.stringify(treasuryReport(c)),
+            };
+          },
+        }
+      : null;
+  const prefix = legacyScope ? '' : '/merchants/:merchantId';
+  function scopeFor(id: string | string[] | undefined) {
+    return (
+      legacyScope ??
+      ('merchants' in options && typeof id === 'string'
+        ? (options.merchants.get(id.toLowerCase()) ?? null)
+        : null)
+    );
+  }
+  app.get(prefix + '/ready', async (req, res) => {
+    const scope = scopeFor(req.params.merchantId);
+    if (!scope) {
+      res.status(404).json({ error: 'merchant_not_found' });
+      return;
+    }
     try {
-      await config.get();
-      res.json({ ready: true });
+      const { configuration } = await scope.read();
+      const ready = configuration.accepts.length > 0;
+      res.status(ready ? 200 : 503).json({ ready });
     } catch {
       res.status(503).json({ ready: false });
     }
   });
-  app.get('/accepts', async (_req, res) => {
-    res.json(
-      exportPaymentConfiguration(
-        await config.get(),
-        options.facilitatorUrl,
-        config.now(),
-      ),
-    );
+  app.get(prefix + '/accepts', async (req, res) => {
+    const scope = scopeFor(req.params.merchantId);
+    if (!scope) {
+      res.status(404).json({ error: 'merchant_not_found' });
+      return;
+    }
+    res.json((await scope.read()).configuration);
   });
-  app.get('/report', async (req, res, next) => {
+  app.get(prefix + '/report', async (req, res, next) => {
+    const scope = scopeFor(req.params.merchantId);
+    if (!scope) {
+      res.status(404).json({ error: 'merchant_not_found' });
+      return;
+    }
+    const { facilitator } = scope;
     let payload: PaymentPayload | undefined;
     const header = req.get('payment-signature');
     if (header) {
@@ -112,10 +172,15 @@ export function createMerchantApp(options: {
         return;
       }
     }
-    const key = payload ? responseKey(payload) : null;
+    const key = payload ? responseKey(payload, scope.cacheScope) : null;
     const cached = key ? store.get(key) : null;
     if (cached) {
       if (cached.settled) {
+        if (cached.receipt)
+          res.set(
+            'PAYMENT-RESPONSE',
+            encodePaymentResponseHeader(cached.receipt),
+          );
         res.type('json').send(cached.body);
         return;
       }
@@ -129,7 +194,7 @@ export function createMerchantApp(options: {
           ? await facilitator.settle(cached.payload, cached.requirements)
           : null);
       if (result?.success) {
-        store.settled(key!);
+        store.settled(key!, result);
         res.set('PAYMENT-RESPONSE', encodePaymentResponseHeader(result));
         res.type('json').send(cached.body);
         return;
@@ -143,35 +208,29 @@ export function createMerchantApp(options: {
         return;
       }
     }
-    const c = await config.get(Boolean(payload));
-    const exported = exportPaymentConfiguration(
-      c,
-      options.facilitatorUrl,
-      config.now(),
-    );
+    const { configuration: exported, body } = await scope.read();
     if (!exported.accepts.length) {
       res.status(503).json({ error: 'no_ready_payment_routes' });
       return;
     }
-    const body = JSON.stringify(treasuryReport(c));
     const server = new x402ResourceServer(facilitator);
     for (const route of exported.accepts)
       server.register(route.network, new ExactEvmScheme());
     server.onBeforeSettle(async () => {
-      const latest = await config.get(true);
-      if (latest.revision !== c.revision)
+      const { configuration: latest } = await scope.read();
+      if (latest.revision !== exported.revision)
         return {
           abort: true,
           reason: 'configuration_changed_retry_for_fresh_requirements',
         };
     });
-    server.onAfterSettle(async () => {
-      if (key) store.settled(key);
+    server.onAfterSettle(async ({ result }) => {
+      if (key) store.settled(key, result);
     });
     await server.initialize();
     const middleware = paymentMiddleware(
       {
-        'GET /report': {
+        ['GET ' + req.path]: {
           accepts: exported.accepts.map((r) => ({
             scheme: r.scheme,
             network: r.network,
@@ -180,7 +239,7 @@ export function createMerchantApp(options: {
             maxTimeoutSeconds: r.maxTimeoutSeconds,
             extra: r.extra,
           })),
-          description: 'Exact treasury policy report',
+          description: 'Merchant treasury report',
           mimeType: 'application/json',
         },
       },

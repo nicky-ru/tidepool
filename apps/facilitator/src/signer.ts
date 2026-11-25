@@ -13,7 +13,10 @@ export interface RawTransport {
   fees(): Promise<{ maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }>;
   sign(envelope: Envelope): Promise<Hex>;
   broadcast(raw: Hex): Promise<Hex>;
-  receipt(hash: Hex): Promise<{ status: string; logs?: readonly Log[] }>;
+  receipt(
+    hash: Hex,
+    paymentKey: string,
+  ): Promise<{ status: string; logs?: readonly Log[] }>;
 }
 export class DurableBroadcaster {
   constructor(
@@ -92,6 +95,6 @@ export function durableSigner(
       throw new Error('Arbitrary calls are not sponsored');
     },
     waitForTransactionReceipt: async ({ hash }) =>
-      broadcaster.transport.receipt(hash),
+      broadcaster.transport.receipt(hash, key),
   };
 }

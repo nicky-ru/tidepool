@@ -25,6 +25,10 @@ export class FacilitatorEngine {
     readonly readConfig: () => Promise<TreasuryConfig>,
     readonly networks: NetworkSigner[],
     readonly now = () => Date.now(),
+    readonly merchants?: {
+      deploymentId: string;
+      routes: (merchantId: `0x${string}`) => Promise<PaymentRequirements[]>;
+    },
   ) {}
   private sdk(network: Network, key: string) {
     const entry = this.networks.find((n) => n.network === network);
@@ -50,16 +54,44 @@ export class FacilitatorEngine {
     );
     return sdk;
   }
-  async getSupported() {
+  async getSupported(merchantId?: `0x${string}`) {
     const sdk = new x402Facilitator();
-    for (const entry of this.networks)
+    const options =
+      this.merchants && merchantId
+        ? await this.merchants.routes(merchantId)
+        : null;
+    for (const entry of this.networks.filter(
+      (n) => !options || options.some((r) => r.network === n.network),
+    ))
       sdk.register(
         entry.network,
         new ExactEvmScheme(entry.signer('read-only')),
       );
     return sdk.getSupported();
   }
-  async lookup(payload: PaymentPayload, requirements: PaymentRequirements) {
+  private checkScope(
+    payload: PaymentPayload,
+    requirements: PaymentRequirements,
+    merchantId?: `0x${string}`,
+  ) {
+    if (Boolean(this.merchants) !== Boolean(merchantId))
+      throw new Error('Merchant scope required');
+    if (!merchantId) return;
+    for (const option of [requirements, payload.accepted])
+      if (
+        option.extra?.merchantId !== merchantId ||
+        option.extra?.deploymentId !== this.merchants!.deploymentId ||
+        option.extra?.endpointId !== 'report'
+      )
+        throw new Error('Merchant scope mismatch');
+  }
+
+  async lookup(
+    payload: PaymentPayload,
+    requirements: PaymentRequirements,
+    merchantId?: `0x${string}`,
+  ) {
+    this.checkScope(payload, requirements, merchantId);
     const key = paymentIdentity(payload, requirements);
     await this.store.assertMatch(
       key,
@@ -73,11 +105,20 @@ export class FacilitatorEngine {
   private async check(
     payload: PaymentPayload,
     requirements: PaymentRequirements,
+    merchantId?: `0x${string}`,
   ) {
-    authorization(payload);
+    this.checkScope(payload, requirements, merchantId);
+    const auth = authorization(payload);
     if (
       payload.x402Version !== 2 ||
       requirements.scheme !== 'exact' ||
+      (merchantId &&
+        (payload.accepted.scheme !== requirements.scheme ||
+          payload.accepted.extra?.revision !== requirements.extra?.revision ||
+          payload.accepted.extra?.name !== requirements.extra?.name ||
+          payload.accepted.extra?.version !== requirements.extra?.version ||
+          auth.value !== requirements.amount ||
+          auth.to.toLowerCase() !== requirements.payTo.toLowerCase())) ||
       payload.accepted.network !== requirements.network ||
       payload.accepted.asset.toLowerCase() !==
         requirements.asset.toLowerCase() ||
@@ -85,24 +126,31 @@ export class FacilitatorEngine {
       payload.accepted.payTo.toLowerCase() !== requirements.payTo.toLowerCase()
     )
       throw new Error('Route mismatch');
-    const c = await this.readConfig();
-    const allowed = paymentOptions(c, this.now());
+    const allowed =
+      merchantId && this.merchants
+        ? await this.merchants.routes(merchantId)
+        : paymentOptions(await this.readConfig(), this.now());
     const route = allowed.find(
       (r) =>
         r.network === requirements.network &&
         r.asset.toLowerCase() === requirements.asset.toLowerCase() &&
         r.payTo.toLowerCase() === requirements.payTo.toLowerCase() &&
         r.amount === requirements.amount &&
-        r.extra.name === requirements.extra?.name &&
-        r.extra.version === requirements.extra?.version,
+        r.extra?.name === requirements.extra?.name &&
+        r.extra?.version === requirements.extra?.version &&
+        r.extra?.revision === requirements.extra?.revision &&
+        (!merchantId || r.maxTimeoutSeconds === requirements.maxTimeoutSeconds),
     );
-    if (!route || requirements.extra?.revision !== c.revision.toString())
-      throw new Error('Route unavailable or configuration changed');
+    if (!route) throw new Error('Route unavailable or configuration changed');
     return paymentIdentity(payload, requirements);
   }
-  async verify(payload: PaymentPayload, requirements: PaymentRequirements) {
+  async verify(
+    payload: PaymentPayload,
+    requirements: PaymentRequirements,
+    merchantId?: `0x${string}`,
+  ) {
     try {
-      const key = await this.check(payload, requirements);
+      const key = await this.check(payload, requirements, merchantId);
       return await this.sdk(requirements.network, key).verify(
         payload,
         requirements,
@@ -114,7 +162,9 @@ export class FacilitatorEngine {
   async settle(
     payload: PaymentPayload,
     requirements: PaymentRequirements,
+    merchantId?: `0x${string}`,
   ): Promise<SettleResponse> {
+    this.checkScope(payload, requirements, merchantId);
     const key = paymentIdentity(payload, requirements);
     await this.store.assertMatch(
       key,
@@ -125,7 +175,7 @@ export class FacilitatorEngine {
     // Existing signed transaction is recovered even after policy change: no new spend.
     const pending = await this.store.transaction(key);
     if (!pending) {
-      await this.check(payload, requirements);
+      await this.check(payload, requirements, merchantId);
       const valid = await this.sdk(requirements.network, key).verify(
         payload,
         requirements,
@@ -137,7 +187,11 @@ export class FacilitatorEngine {
           transaction: '',
           errorReason: valid.invalidReason ?? 'invalid_payment',
         };
-      await this.store.admit(key, paymentFingerprint(payload, requirements));
+      await this.store.admit(
+        key,
+        paymentFingerprint(payload, requirements),
+        merchantId,
+      );
     } else
       await this.networks
         .find((n) => n.network === requirements.network)

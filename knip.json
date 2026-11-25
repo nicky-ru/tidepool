@@ -17,7 +17,9 @@
         "src/index.ts",
         "test/**/*.ts",
         "scripts/dashboard-fixture.ts",
-        "scripts/deploy-pooled-local.ts"
+        "scripts/deploy-pooled-local.ts",
+        "scripts/relay-pooled-local.ts",
+        "scripts/setup-pooled-services.ts"
       ],
       "project": [
         "src/**/*.ts",

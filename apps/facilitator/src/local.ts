@@ -1,3 +1,9 @@
+import { readFile } from 'node:fs/promises';
+import {
+  acceptanceRevisionJournal,
+  PooledAcceptance,
+  pooledServiceEnvironment,
+} from '@reactive402/shared/pooled';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createPublicClient, defineChain, http, type Hex } from 'viem';
@@ -48,45 +54,88 @@ async function signerSource() {
   };
 }
 
-const apiKey = process.env.FACILITATOR_API_KEY ?? '';
-const { readConfig, chains, rpcUrls } = await signerSource();
 const store = new SqliteCoordinationStore(
   process.env.COORDINATION_DB ?? 'facilitator.sqlite',
 );
-const networks = chains.map((c) => {
-  const rpc = rpcUrls.get(c.chainId);
-  if (!rpc) throw new Error(`Missing RPC for chain ${c.chainId}`);
-  if (
-    !['127.0.0.1', 'localhost'].includes(new URL(rpc).hostname) &&
-    process.env.ALLOW_TESTNET_SERVICE !== 'yes'
-  )
-    throw new Error(
-      'Public RPC signer requires explicit later local live enablement',
-    );
-  const key = process.env[`SPONSOR_PRIVATE_KEY_${c.chainId}`];
+const app = process.env.POOLED_DEPLOYMENT ? await pooled() : await legacy();
+
+function sponsor(chainId: number) {
+  const key = process.env[`SPONSOR_PRIVATE_KEY_${chainId}`];
   if (!key || !/^0x[0-9a-fA-F]{64}$/.test(key))
-    throw new Error(`Missing disposable sponsor for chain ${c.chainId}`);
-  const chain = defineChain({
-    id: c.chainId,
-    name: c.name,
-    nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
-    rpcUrls: { default: { http: [rpc] } },
-  });
-  return makeViemNetworkSigner(
-    c.chainId,
-    privateKeyToAccount(key as Hex),
-    createPublicClient({
-      chain,
-      transport: http(rpc, { timeout: 10000, retryCount: 0 }),
-    }),
-    store,
+    throw new Error(`Missing disposable sponsor for chain ${chainId}`);
+  return privateKeyToAccount(key as Hex);
+}
+
+async function pooled() {
+  const { deployment, clients, keys, loadEndpoint } =
+    await pooledServiceEnvironment(process.env, (path) =>
+      readFile(path, 'utf8'),
+    );
+  const acceptance = new PooledAcceptance(
+    deployment,
+    clients,
+    loadEndpoint,
+    acceptanceRevisionJournal(store.db),
   );
-});
-const engine = new FacilitatorEngine(store, readConfig, networks);
-const server = createFacilitatorApp(engine, apiKey).listen(
-  Number(process.env.PORT ?? 3002),
-  '127.0.0.1',
-  () => console.log('Facilitator listening on loopback'),
+  const networks = deployment.routes.map(({ chainId }) =>
+    makeViemNetworkSigner(
+      chainId,
+      sponsor(chainId),
+      clients.get(chainId)!,
+      store,
+    ),
+  );
+  return createFacilitatorApp(
+    new FacilitatorEngine(
+      store,
+      async () => {
+        throw new Error('Use a merchant scope');
+      },
+      networks,
+      Date.now,
+      {
+        deploymentId: deployment.deploymentId,
+        routes: async (id) => (await acceptance.read(id)).accepts,
+      },
+    ),
+    keys,
+  );
+}
+
+async function legacy() {
+  const apiKey = process.env.FACILITATOR_API_KEY ?? '';
+  const { readConfig, chains, rpcUrls } = await signerSource();
+  const networks = chains.map((c) => {
+    const rpc = rpcUrls.get(c.chainId);
+    if (!rpc) throw new Error(`Missing RPC for chain ${c.chainId}`);
+    if (
+      !['127.0.0.1', 'localhost'].includes(new URL(rpc).hostname) &&
+      process.env.ALLOW_TESTNET_SERVICE !== 'yes'
+    )
+      throw new Error(
+        'Public RPC signer requires explicit later local live enablement',
+      );
+    const chain = defineChain({
+      id: c.chainId,
+      name: c.name,
+      nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+      rpcUrls: { default: { http: [rpc] } },
+    });
+    return makeViemNetworkSigner(
+      c.chainId,
+      sponsor(c.chainId),
+      createPublicClient({
+        chain,
+        transport: http(rpc, { timeout: 10000, retryCount: 0 }),
+      }),
+      store,
+    );
+  });
+  const engine = new FacilitatorEngine(store, readConfig, networks);
+  return createFacilitatorApp(engine, apiKey);
+}
+const server = app.listen(Number(process.env.PORT ?? 3002), '127.0.0.1', () =>
+  console.log('Facilitator listening on loopback'),
 );
 for (const signal of ['SIGINT', 'SIGTERM'] as const)
   process.once(signal, () => {

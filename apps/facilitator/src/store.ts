@@ -64,6 +64,14 @@ export function paymentFingerprint(
       requirements.extra?.name,
       requirements.extra?.version,
       requirements.extra?.revision,
+      ...(requirements.extra?.merchantId
+        ? [
+            requirements.extra.deploymentId,
+            requirements.extra.merchantId,
+            requirements.extra.endpointId,
+            requirements.maxTimeoutSeconds,
+          ]
+        : []),
       a.from.toLowerCase(),
       a.to.toLowerCase(),
       a.value,
@@ -92,8 +100,24 @@ export interface TransactionRecord {
 }
 /** Requires serializable transactions and durable writes. A hosted adapter must preserve these semantics. */
 type DurableResult<T> = T | Promise<T>;
+export interface SponsorshipReceipt {
+  chainId: number;
+  transactionHash: Hex;
+  blockNumber: string;
+  blockHash: Hex;
+  nativeFee: string;
+  status: 'success' | 'reverted';
+}
 export interface CoordinationStore {
-  admit(key: string, fingerprint: string): DurableResult<void>;
+  recordSponsorship?(
+    key: string,
+    receipt: SponsorshipReceipt,
+  ): DurableResult<void>;
+  admit(
+    key: string,
+    fingerprint: string,
+    merchantId?: string,
+  ): DurableResult<void>;
   assertMatch(key: string, fingerprint: string): DurableResult<void>;
   reserve(
     key: string,
@@ -119,9 +143,11 @@ export class SqliteCoordinationStore implements CoordinationStore {
       .exec(`CREATE TABLE IF NOT EXISTS payments (id TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,result TEXT);
 CREATE TABLE IF NOT EXISTS nonces (sponsor TEXT NOT NULL,chain_id INTEGER NOT NULL,next_nonce INTEGER NOT NULL,PRIMARY KEY(sponsor,chain_id));
 CREATE TABLE IF NOT EXISTS transactions (id TEXT PRIMARY KEY REFERENCES payments(id),envelope TEXT NOT NULL,raw TEXT,hash TEXT);
+CREATE TABLE IF NOT EXISTS payment_scopes (id TEXT PRIMARY KEY REFERENCES payments(id),merchant_id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sponsorship_receipts (chain_id INTEGER NOT NULL,tx_hash TEXT NOT NULL,payment_id TEXT NOT NULL REFERENCES payments(id),block_number TEXT NOT NULL,block_hash TEXT NOT NULL,native_fee TEXT NOT NULL,status TEXT NOT NULL,PRIMARY KEY(chain_id,tx_hash));
 CREATE TABLE IF NOT EXISTS rates (bucket TEXT PRIMARY KEY,window INTEGER NOT NULL,count INTEGER NOT NULL);`);
   }
-  admit(key: string, fingerprint: string) {
+  admit(key: string, fingerprint: string, merchantId?: string) {
     const row = this.db
       .prepare('SELECT fingerprint FROM payments WHERE id=?')
       .get(key);
@@ -135,6 +161,10 @@ CREATE TABLE IF NOT EXISTS rates (bucket TEXT PRIMARY KEY,window INTEGER NOT NUL
       .get(key);
     if (check?.fingerprint !== fingerprint)
       throw new Error('Authorization conflict');
+    if (merchantId)
+      this.db
+        .prepare('INSERT OR IGNORE INTO payment_scopes VALUES (?,?)')
+        .run(key, merchantId);
   }
   assertMatch(key: string, fingerprint: string) {
     const row = this.db
@@ -232,6 +262,21 @@ CREATE TABLE IF NOT EXISTS rates (bucket TEXT PRIMARY KEY,window INTEGER NOT NUL
       .prepare('SELECT count FROM rates WHERE bucket=?')
       .get(bucket);
     return Number(row?.count) <= limit;
+  }
+  recordSponsorship(key: string, r: SponsorshipReceipt) {
+    this.db
+      .prepare(
+        'INSERT OR IGNORE INTO sponsorship_receipts VALUES (?,?,?,?,?,?,?)',
+      )
+      .run(
+        r.chainId,
+        r.transactionHash,
+        key,
+        r.blockNumber,
+        r.blockHash,
+        r.nativeFee,
+        r.status,
+      );
   }
   close() {
     this.db.close();

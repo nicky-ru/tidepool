@@ -21,3 +21,5 @@ At each checkpoint record changed assumptions, checks run, outstanding failures,
 The [Step 1 checkpoint](step-01-handoff.md) links the frozen interface, local profile, accounting fixture and verification results.
 
 The [Step 2 checkpoint](step-02-handoff.md) records the local pool protocol, signed settlement and LP accounting evidence.
+
+The [Step 3 checkpoint](step-03-handoff.md) records merchant-scoped acceptance, treasury policy, the restartable local demo and the product UI entry point.

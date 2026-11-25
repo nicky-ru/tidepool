@@ -41,4 +41,3 @@ Do not assume the default hosted facilitator supports Unichain Sepolia. Use the 
 - Vercel Services: https://vercel.com/kb/guide/vercel-services
 
 Vercel Services documentation changed during 2026. Use current `services` guidance, not an older private-beta `experimentalServices` example. Recheck deployed runtime limits and durable state requirements during release work.
-
