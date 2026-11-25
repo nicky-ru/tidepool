@@ -2,7 +2,9 @@
 
 Start on Treasury. A merchant uses Tidepool to receive USDC and can choose where future proceeds should arrive. A liquidity provider supplies the USDC used for local payouts. An operator funds transaction delivery and advances pool pricing. A single merchant can complete checkout without becoming either of the other two roles.
 
-Use the [walkthrough](testnet-walkthrough.md) to see the current product, then implement the journeys below. The first slice is Treasury onboarding through the first paid receipt. Follow with the settlement detail, liquidity forms, and operator views. The deployed contracts, EIP-712 signing domains, service identifiers, and existing links carry protocol meaning. Apply Tidepool branding in customer-facing presentation.
+Vite alone shows the app shell. To try vault setup, deposits, and settlement on three local Hardhat chains, follow the [local development guide](local-product.md). To repeat the public testnet run, use the [testnet walkthrough](testnet-walkthrough.md).
+
+Implement the journeys below. The first slice is Treasury onboarding through the first paid receipt. Follow with the settlement detail, liquidity forms, and operator views. The deployed contracts, EIP-712 signing domains, service identifiers, and existing links carry protocol meaning. Apply Tidepool branding in customer-facing presentation.
 
 ## Treasury
 
