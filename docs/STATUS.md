@@ -63,3 +63,7 @@ Implemented the pooled settlement contracts and share register on three local EV
 ### Step 3 complete · policy and services
 
 Merchant-scoped x402 acceptance and the treasury worker run against the deployed local pool. A paid report triggered a strict Sweep, and the completed intent and fees survived a service restart. The [Step 3 handoff](v0.2/step-03-handoff.md) links the demo, verification and economics example. Step 4 covers product surfaces.
+
+### Step 4 complete · product surfaces
+
+The local product connects the public pool, wallet-backed LP and treasury journeys, and an operator console. The browser fixture tested wallet signatures against three local EVMs and captured desktop and narrow layouts. The [Step 4 handoff](v0.2/step-04-handoff.md) records the verified journeys and the Step 5 entry point.

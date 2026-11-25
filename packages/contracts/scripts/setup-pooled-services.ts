@@ -170,6 +170,11 @@ await lock.use(async () => {
           if (held < amount) await token.write.mint([to, amount - held]);
         };
         await seed(buyer.address, 1_000_000n);
+        // Seed separate wallet funds for the local product's two deposit journeys.
+        if (index === 0) {
+          await seed(deployment.providers[1]!, 20_000_000n);
+          await seed(deployment.merchants[0]!.owner, 20_000_000n);
+        }
         if ((await pool.read.depositNonce()) === 0n) {
           await seed(maker.account.address, 100_000_000n);
           await token.write.approve([r.poolVault, 100_000_000n], {

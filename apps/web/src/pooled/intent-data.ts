@@ -1,0 +1,109 @@
+import { getAbiItem, isAddressEqual, type Address } from 'viem';
+import type {
+  PooledDeployment,
+  PooledIntentView,
+} from '@reactive402/shared/pooled';
+import { requireRegistry, requireRoute } from './local.js';
+
+export async function coordinatorOperator(
+  d: PooledDeployment,
+  expected: Address,
+) {
+  const binding = await requireRegistry(d);
+  const operator = await binding.coord.readContract({
+    ...binding.registry,
+    functionName: 'operator',
+  });
+  if (
+    !isAddressEqual(operator, expected) ||
+    !isAddressEqual(d.operator, expected)
+  )
+    throw new Error('This wallet lacks the coordinator operator capability.');
+  return binding;
+}
+export async function readPause(d: PooledDeployment) {
+  const { coord, registry } = await requireRegistry(d);
+  const operator = await coord.readContract({
+    ...registry,
+    functionName: 'operator',
+  });
+  if (!isAddressEqual(operator, d.operator))
+    throw new Error('Operator binding changed.');
+  const args = [d.pool.poolId] as const;
+  const [pool, ...routes] = await Promise.all([
+    coord.readContract({ ...registry, functionName: 'paused', args }),
+    ...d.routes.map(async ({ chainId }) => {
+      const { rpc, router } = await requireRoute(d, chainId);
+      return {
+        chainId,
+        paused: await rpc.readContract({
+          ...router,
+          functionName: 'paused',
+          args,
+        }),
+      };
+    }),
+  ]);
+  return { pool, routes, operator };
+}
+export async function originLegs(
+  d: PooledDeployment,
+  intent: PooledIntentView,
+) {
+  const { terms, matchId } = intent;
+  const sides = [
+    {
+      chainId: Number(terms.sourceChainId),
+      boundRouter: terms.sourceRouter,
+      vault: terms.sourceVault,
+    },
+    {
+      chainId: Number(terms.destinationChainId),
+      boundRouter: terms.destinationRouter,
+      vault: terms.destinationPoolVault,
+    },
+  ];
+  return Promise.all(
+    sides.map(async ({ chainId, boundRouter, vault }) => {
+      const { rpc, route, router } = await requireRoute(d, chainId);
+      if (!isAddressEqual(router.address, boundRouter))
+        throw new Error('The intent router binding changed.');
+      const block = await rpc.getBlock();
+      const leg = await rpc.readContract({
+        ...router,
+        functionName: 'legs',
+        args: [matchId],
+        blockNumber: block.number,
+      });
+      const event = getAbiItem({ abi: router.abi, name: 'Evidence' });
+      const evidence = await rpc.getLogs({
+        address: router.address,
+        event,
+        fromBlock: BigInt(route.startBlock),
+        toBlock: block.number,
+        strict: true,
+      });
+      const latest = evidence
+        .reverse()
+        .find(
+          (item) =>
+            item.args.deploymentId === d.deploymentId &&
+            item.args.subject === matchId &&
+            item.args.kind === 1 &&
+            isAddressEqual(item.args.vault, vault) &&
+            isAddressEqual(item.args.token, route.token),
+        );
+      return {
+        chainId,
+        router: router.address,
+        recipient: leg[1],
+        amount: leg[2],
+        state: leg[3],
+        allocated: leg[4],
+        txHash: latest?.transactionHash,
+        blockNumber: latest?.blockNumber,
+        checkedAt: block.number,
+      };
+    }),
+  );
+}

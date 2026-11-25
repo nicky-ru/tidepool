@@ -5,6 +5,7 @@ import {
   pooledServiceEnvironment,
 } from '@reactive402/shared/pooled';
 import { pooledMerchantApp } from './pooled-payments.js';
+import { mountPooledEndpoints } from './pooled-endpoints.js';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { TreasuryAdapter, TreasuryConfig } from '@reactive402/shared';
@@ -32,6 +33,7 @@ const facilitatorUrl = process.env.FACILITATOR_URL ?? 'http://127.0.0.1:3002';
 const store = new SqliteResourceStore(
   process.env.RESOURCE_DB ?? 'merchant.sqlite',
 );
+let closeEndpoints: (() => void) | undefined;
 const app = process.env.POOLED_DEPLOYMENT ? await pooled() : await legacy();
 
 async function pooled() {
@@ -39,18 +41,25 @@ async function pooled() {
     await pooledServiceEnvironment(process.env, (path) =>
       readFile(path, 'utf8'),
     );
-  return pooledMerchantApp({
-    acceptance: new PooledAcceptance(
-      deployment,
-      clients,
-      loadEndpoint,
-      acceptanceRevisionJournal(store.db),
-    ),
+  const acceptance = new PooledAcceptance(
+    deployment,
+    clients,
+    loadEndpoint,
+    acceptanceRevisionJournal(store.db),
+  );
+  const app = pooledMerchantApp({
+    acceptance,
     deployment,
     keys,
     store,
     facilitatorUrl,
   });
+  closeEndpoints = mountPooledEndpoints(
+    app,
+    acceptance,
+    process.env.POOLED_ENDPOINT_DIRECTORY!,
+  );
+  return app;
 }
 
 async function legacy() {
@@ -70,6 +79,7 @@ const server = app.listen(Number(process.env.PORT ?? 3001), '127.0.0.1', () =>
 for (const signal of ['SIGINT', 'SIGTERM'] as const)
   process.once(signal, () => {
     server.close(() => {
+      closeEndpoints?.();
       store.close();
     });
   });

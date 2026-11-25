@@ -178,7 +178,7 @@ export class PooledAcceptance {
     ) => void,
   ) {}
 
-  async read(merchantId: Hex) {
+  async configuration(merchantId: Hex, record?: SignedMerchantEndpoint) {
     const merchant = this.deployment.merchants.find(
       (m) => m.merchantId.toLowerCase() === merchantId.toLowerCase(),
     );
@@ -209,9 +209,15 @@ export class PooledAcceptance {
     const document = await authorizeMerchantEndpoint(
       this.deployment,
       merchant,
-      await this.load(merchant.merchantId),
+      record ?? (await this.load(merchant.merchantId)),
       block.timestamp > wall ? block.timestamp : wall,
     );
+    return { merchant, document };
+  }
+
+  async read(merchantId: Hex) {
+    const { merchant, document } = await this.configuration(merchantId);
+    const { deploymentId } = this.deployment;
     this.recordRevision(
       [deploymentId, merchant.merchantId, document.endpointId].join(':'),
       document.revision,

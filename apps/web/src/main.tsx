@@ -11,6 +11,7 @@ import { NativeSelect } from '@/components/ui/native-select';
 import { Dashboard } from './App.js';
 import './styles.css';
 
+const PooledApp = lazy(() => import('./pooled/PooledApp.js'));
 const TestnetDashboard = lazy(() => import('./TestnetDashboard.js'));
 function LocalPreview() {
   const [name, setName] = useState<FixtureName>('waiting');
@@ -29,6 +30,9 @@ function LocalPreview() {
         <>
           <Button variant="outline" size="sm" asChild>
             <a href="/testnet">Open live testnet</a>
+          </Button>
+          <Button variant="outline" size="sm" asChild>
+            <a href="/pools">Pooled treasury</a>
           </Button>
           <label>
             Simulation scenario{' '}
@@ -65,7 +69,19 @@ function LocalPreview() {
   );
 }
 createRoot(document.getElementById('root')!).render(
-  /^\/testnet\/?$/.test(window.location.pathname) ? (
+  /^\/(?:pools|liquidity|treasury|operator\/v02)(?:\/|$)/.test(
+    window.location.pathname,
+  ) ? (
+    <Suspense
+      fallback={
+        <main className="loading" role="status">
+          Opening workspace…
+        </main>
+      }
+    >
+      <PooledApp />
+    </Suspense>
+  ) : /^\/testnet\/?$/.test(window.location.pathname) ? (
     <Suspense
       fallback={
         <main className="loading" role="status">
