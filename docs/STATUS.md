@@ -67,3 +67,7 @@ Merchant-scoped x402 acceptance and the treasury worker run against the deployed
 ### Step 4 complete · product surfaces
 
 The local product connects the public pool, wallet-backed LP and treasury journeys, and an operator console. The browser fixture tested wallet signatures against three local EVMs and captured desktop and narrow layouts. The [Step 4 handoff](v0.2/step-04-handoff.md) records the verified journeys and the Step 5 entry point.
+
+### Step 5 complete · local v0.2 release
+
+The release run verifies wallet-funded recovery, reconciles both token supplies and the share register, and records the deployment, balances and receipts in the browser report. The [release checkpoint](v0.2/step-05-handoff.md) links the scenario evidence and reproduction commands. The [economics comparison](v0.2/economics-comparison.md) holds the funded pilot pending measured demand, comparable execution prices and sustainable operator and LP economics. Hosted CI and v0.2 public testnet evidence remain pending.

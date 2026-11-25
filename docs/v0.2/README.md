@@ -25,3 +25,5 @@ The [Step 2 checkpoint](step-02-handoff.md) records the local pool protocol, sig
 The [Step 3 checkpoint](step-03-handoff.md) records merchant-scoped acceptance, treasury policy, the restartable local demo and the product UI entry point.
 
 The [Step 4 checkpoint](step-04-handoff.md) links the wallet-backed product, operator console and local browser evidence.
+
+The [Step 5 release checkpoint](step-05-handoff.md) links the local verification commands, scenario receipts, common-demand economics and funded-pilot decision.

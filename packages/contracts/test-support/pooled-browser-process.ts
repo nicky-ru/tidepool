@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,6 +9,8 @@ import {
   defineChain,
   http,
   parseAbi,
+  parseAbiItem,
+  zeroAddress,
   type Address,
 } from 'viem';
 import {
@@ -176,7 +179,114 @@ export async function withPooledBrowser<T>(
     const tokenAbi = parseAbi([
       'function mint(address,uint256)',
       'function setBlockedSender(address)',
+      'function balanceOf(address) view returns (uint256)',
+      'function totalSupply() view returns (uint256)',
     ]);
+    async function setDestinationCallbackDebt(amount: bigint) {
+      const route = deployment.routes[1]!;
+      const { reader, writer } = chainAt(route.chainId);
+      const hash = await writer.writeContract({
+        abi: parseAbi(['function setDebt(address,uint256)']),
+        address: route.callbackProxy,
+        functionName: 'setDebt',
+        args: [route.router, amount],
+      });
+      return reader.waitForTransactionReceipt({ hash });
+    }
+    async function releaseAccounting() {
+      const read = coordinator.reader;
+      const blockNumber = (await read.getBlock()).number;
+      const supply = await read.readContract({
+        ...register,
+        functionName: 'supply',
+        blockNumber,
+      });
+      const positions = await Promise.all(
+        deployment.providers.map(async (owner) => ({
+          owner,
+          shares: (
+            await read.readContract({
+              ...register,
+              functionName: 'shares',
+              args: [owner],
+              blockNumber,
+            })
+          ).toString(),
+        })),
+      );
+      assert.equal(
+        positions.reduce((sum, p) => sum + BigInt(p.shares), 0n),
+        supply,
+      );
+      const tokens = await Promise.all(
+        deployment.routes.map(async (route) => {
+          const { reader } = chainAt(route.chainId);
+          const block = await reader.getBlock();
+          const token = {
+            address: route.token,
+            abi: tokenAbi,
+            blockNumber: block.number,
+          };
+          const transfer = parseAbiItem(
+            'event Transfer(address indexed from,address indexed to,uint256 value)',
+          );
+          const logs = await reader.getLogs({
+            address: route.token,
+            event: transfer,
+            strict: true,
+            fromBlock: BigInt(route.startBlock),
+            toBlock: block.number,
+          });
+          const replay = new Map<Address, bigint>();
+          const add = (account: Address, delta: bigint) =>
+            replay.set(account, (replay.get(account) ?? 0n) + delta);
+          for (const {
+            args: { from, to, value },
+          } of logs) {
+            add(from, -value);
+            add(to, value);
+          }
+          const total = await reader.readContract({
+            ...token,
+            functionName: 'totalSupply',
+          });
+          assert.equal(total, -(replay.get(zeroAddress) ?? 0n));
+          replay.delete(zeroAddress);
+          const balances = await Promise.all(
+            [...replay].map(async ([address, amount]) => {
+              const actual = await reader.readContract({
+                ...token,
+                functionName: 'balanceOf',
+                args: [address],
+              });
+              assert.equal(actual, amount);
+              return { address, usdcAtomic: actual.toString() };
+            }),
+          );
+          assert.equal(
+            balances.reduce(
+              (sum, balance) => sum + BigInt(balance.usdcAtomic),
+              0n,
+            ),
+            total,
+          );
+          return {
+            chainId: route.chainId,
+            blockNumber: block.number.toString(),
+            blockHash: block.hash,
+            transferCount: logs.length,
+            totalUsdcAtomic: total.toString(),
+            balances,
+          };
+        }),
+      );
+      return {
+        shareBlock: blockNumber.toString(),
+        sharesAtomic: supply.toString(),
+        positions,
+        tokens,
+      };
+    }
     async function addBaseReceipts(vault: Address, amount: bigint) {
       const route = deployment.routes[0]!;
       const { reader, writer } = chainAt(route.chainId);
@@ -220,6 +330,8 @@ export async function withPooledBrowser<T>(
       treasury,
       advanceEpoch,
       blockDestinationTransfers,
+      setDestinationCallbackDebt,
+      releaseAccounting,
       pauseCoordinator,
       addBaseReceipts,
       chainAt,

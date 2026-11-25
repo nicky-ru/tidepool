@@ -17,7 +17,16 @@ On 2026-11-22, Circle’s production fee API quoted **Unichain → Base** (domai
 |         10 | 0.055706 USDC (55.706 bps) | 0.053706 USDC (53.706 bps) |
 |        100 | 0.073706 USDC (7.3706 bps) | 0.053706 USDC (5.3706 bps) |
 
-At the 10 USDC testnet lot size, the quoted forwarding fee alone exceeds the financial model’s illustrative 50 bps treasury ceiling. Pooling could spread that fee across several fills if merchants’ deadlines and available inventory allow a larger replenishment. For a fair comparison, price the residual transfer after opposite flows, include source gas and any destination mint gas paid directly, and measure until the USDC is spendable. Circle’s average Unichain attestation times are about 8 seconds for Fast and 15–19 minutes for Standard. Destination minting follows attestation. Obtain a separate quote for Base → Unichain. [Financial model](../financial-model.md) · [Circle attestation timing](https://developers.circle.com/cctp/concepts/finality-and-block-confirmations)
+At the 10 USDC testnet lot size, the quoted forwarding fee alone exceeds the financial model’s illustrative 50 bps treasury ceiling. Pooling could spread that fee across several fills if merchants’ deadlines and available inventory allow a larger replenishment. For a fair comparison, price the residual transfer after opposite flows, include source gas and any destination mint gas paid directly, and measure until the USDC is spendable. [Financial model](../financial-model.md)
+
+On 2026-11-25, the production API returned two fee schedules for each direction. The following estimates use a 50 USDC transfer and the medium forwarding fee returned for the route. Each subtotal excludes source gas. [Base → Unichain fee API](https://iris-api.circle.com/v2/burn/USDC/fees/6/10?forward=true) · [Unichain → Base fee API](https://iris-api.circle.com/v2/burn/USDC/fees/10/6?forward=true)
+
+| Direction       | Fast bps | Standard bps | Medium forwarding | Fast subtotal | Standard subtotal |
+| --------------- | -------: | -----------: | ----------------: | ------------: | ----------------: |
+| Base → Unichain |      1.3 |            0 |     0.050654 USDC | 0.057154 USDC |     0.050654 USDC |
+| Unichain → Base |        2 |            0 |     0.054110 USDC | 0.064110 USDC |     0.054110 USDC |
+
+Circle lists average attestation times of about 8 seconds for Fast and 15–19 minutes for Standard for either source. Destination minting follows attestation. Both averages fit within the 65-minute deadline in the [release replay](economics-comparison.md). The fee schedules and averages leave source gas and end-to-end delivery unmeasured. A commercial comparison still requires a paired quote and usable-funds receipt for each direction under the same deadline. [Circle attestation timing](https://developers.circle.com/cctp/concepts/finality-and-block-confirmations)
 
 ## Merchant demand and acceptance benchmarks
 

@@ -506,17 +506,23 @@ function Console(context: PoolContext & { account: Address }) {
                 >
                   Top up reserve
                 </button>
-                {BigInt(r.debt) > 0n && (
-                  <SignButton
-                    wallet={wallet}
-                    chain={r.chainId}
-                    disabled={action.busy || !observed}
-                    confirm={() => void reserveWrite('coverDebt', r)}
-                  >
-                    Cover provider debt
-                  </SignButton>
-                )}
+                {BigInt(r.debt) > 0n &&
+                  BigInt(r.nativeBalance) >= BigInt(r.debt) && (
+                    <SignButton
+                      wallet={wallet}
+                      chain={r.chainId}
+                      disabled={action.busy || !observed}
+                      confirm={() => void reserveWrite('coverDebt', r)}
+                    >
+                      Cover provider debt
+                    </SignButton>
+                  )}
               </div>
+              {BigInt(r.debt) > BigInt(r.nativeBalance) && (
+                <p>
+                  Top up the reserve from your wallet to pay the provider debt.
+                </p>
+              )}
             </article>
           ))}
         </div>

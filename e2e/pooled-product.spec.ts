@@ -38,7 +38,9 @@ test('pooled product journeys use wallet transactions and restored protocol stat
     const { deployment, appUrl, urls } = fixture;
     const provider = deployment.providers[1]!;
     const merchant = deployment.merchants[0]!;
-    await installPooledWallet(page, urls, provider);
+    const walletWrites = await installPooledWallet(page, urls, provider);
+    const opening = await fixture.releaseAccounting();
+    expect(opening.sharesAtomic).toBe('200000000');
     const visit = (path: string) => page.goto(new URL(path, appUrl).href);
 
     await visit('/pools');
@@ -65,6 +67,7 @@ test('pooled product journeys use wallet transactions and restored protocol stat
     await expect(
       page.getByRole('heading', { name: 'Deposit review' }),
     ).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.evaluate(() => window.pooledTestWallet.declineNextSwitch());
     await page.getByRole('button', { name: 'Switch to Base' }).click();
     await expect(page.getByText(/Wallet request declined/)).toBeVisible();
@@ -104,6 +107,7 @@ test('pooled product journeys use wallet transactions and restored protocol stat
     ).toContainText('Transaction confirmed on this chain.', {
       timeout: 12_000,
     });
+    await page.setViewportSize({ width: 1440, height: 1040 });
     await visit('/liquidity');
     await expect(page.getByText('Queued', { exact: true })).toBeVisible();
     await fixture.advanceEpoch();
@@ -236,7 +240,7 @@ test('pooled product journeys use wallet transactions and restored protocol stat
     expect(balanceBefore).toBe('49990000');
     expect(balanceAfter).toBe(balanceBefore);
 
-    await fixture.pauseCoordinator(true);
+    const pause = await fixture.pauseCoordinator(true);
     await expect
       .poll(async () => (await fixture.treasury()).availability)
       .toBe('treasury_paused');
@@ -244,15 +248,64 @@ test('pooled product journeys use wallet transactions and restored protocol stat
     await expect
       .poll(async () => (await fixture.treasury()).sponsorship.length)
       .toBe(1);
-    expect((await fixture.treasury()).intents).toHaveLength(0);
+    const paused = await fixture.treasury();
+    expect(paused.intents).toHaveLength(0);
+    const debt =
+      await fixture.setDestinationCallbackDebt(1_000_000_000_000_000n);
+    expect(debt.status).toBe('success');
     await fixture.blockDestinationTransfers(true);
-    await fixture.pauseCoordinator(false);
+    const resume = await fixture.pauseCoordinator(false);
+    await expect
+      .poll(async () => (await fixture.treasury()).availability)
+      .toBe('native_funding');
+    const unfunded = await fixture.treasury();
+    expect(unfunded.intents).toHaveLength(0);
+    expect(
+      unfunded.merchantBalances.find(
+        (b) => b.merchantId === merchant.merchantId && b.chainId === 31337,
+      )?.free,
+    ).toBe('50000000');
+    await page.evaluate(
+      (account) => window.pooledTestWallet.useAccount(account),
+      deployment.operator,
+    );
+    await visit('/operator/v02');
+    const unichainFunding = page.locator('#funding-31338');
+    await expect(
+      unichainFunding.getByText(
+        'Top up the reserve from your wallet to pay the provider debt.',
+      ),
+    ).toBeVisible();
+    await unichainFunding
+      .getByRole('button', { name: 'Top up reserve' })
+      .click();
+    await page.getByLabel('Top-up amount (ETH)').fill('0.001');
+    await page
+      .getByRole('button', { name: 'Switch to Unichain', exact: true })
+      .click();
+    await page.getByRole('button', { name: 'Confirm reserve top-up' }).click();
+    await expect(
+      page.getByRole('status').filter({ hasText: 'Native reserve top-up' }),
+    ).toContainText('Transaction confirmed on this chain.');
+    await expect
+      .poll(
+        async () =>
+          (await fixture.treasury()).feeReserves.find(
+            (r) => r.chainId === 31338,
+          )?.debt,
+      )
+      .toBe('0');
     await expect
       .poll(async () => (await fixture.treasury()).intents[0]?.destination, {
         timeout: 25_000,
       })
       .toBe('COMMITTED_UNPAID');
-    const blocked = (await fixture.treasury()).intents[0]!;
+    const stalled = await fixture.treasury();
+    const blocked = stalled.intents[0]!;
+    await page.evaluate(
+      (account) => window.pooledTestWallet.useAccount(account),
+      merchant.owner,
+    );
     await visit('/treasury/intents/' + blocked.matchId);
     await expect(page.getByText('Claimable', { exact: true })).toBeVisible();
     await visit('/operator/v02/intents/' + blocked.matchId);
@@ -294,10 +347,29 @@ test('pooled product journeys use wallet transactions and restored protocol stat
         timeout: 25_000,
       })
       .toBe('COMPLETED');
-    const complete = (await fixture.treasury()).intents[0]!;
+    await expect
+      .poll(async () => (await fixture.treasury()).fees.length)
+      .toBe(2);
+    const settled = await fixture.treasury();
+    const complete = settled.intents[0]!;
     expect(complete.matchId).toBe(blocked.matchId);
     expect(complete.source).toBe('PAID');
     expect(complete.destination).toBe('PAID');
+    expect(settled.fees.map(({ kind, matchId }) => [kind, matchId])).toEqual([
+      ['allocated', complete.matchId],
+      ['collected', complete.matchId],
+    ]);
+    const closing = await fixture.releaseAccounting();
+    expect(closing.sharesAtomic).toBe('215000000');
+    expect(closing.positions.map(({ shares }) => shares)).toEqual([
+      '200000000',
+      '10000000',
+      '5000000',
+    ]);
+    for (const [index, token] of closing.tokens.entries())
+      expect(token.totalUsdcAtomic).toBe(
+        opening.tokens[index]!.totalUsdcAtomic,
+      );
 
     // Both merchants have 50 Base USDC. The earlier payout left too little
     // Unichain inventory for another Sweep. Only the flexible mandate can retain.
@@ -327,5 +399,54 @@ test('pooled product journeys use wallet transactions and restored protocol stat
         )
         .first(),
     ).toBeVisible({ timeout: 20_000 });
+    const policy = (await fixture.treasury()).policies;
+
+    expect(walletWrites.length).toBeGreaterThan(0);
+    const walletReceipts = await Promise.all(
+      walletWrites.map(async ({ chainId, hash }) => {
+        const receipt = await fixture
+          .chainAt(chainId)
+          .reader.getTransactionReceipt({ hash });
+        expect(receipt.status).toBe('success');
+        return {
+          chainId,
+          hash,
+          blockNumber: receipt.blockNumber.toString(),
+          gasUsed: receipt.gasUsed.toString(),
+        };
+      }),
+    );
+    await info.attach('local-release-proof', {
+      contentType: 'application/json',
+      body: JSON.stringify(
+        {
+          runtime: 'three local Hardhat EVMs',
+          deployment,
+          opening,
+          closing,
+          merchantBaseFreeBeforeLpDeposit: balanceBefore,
+          merchantBaseFreeAfterLpDeposit: balanceAfter,
+          pause: {
+            hash: pause.transactionHash,
+            sponsorship: paused.sponsorship,
+            intents: paused.intents,
+          },
+          resume: resume.transactionHash,
+          providerDebt: {
+            hash: debt.transactionHash,
+            availability: unfunded.availability,
+            reserves: unfunded.feeReserves,
+          },
+          blocked,
+          complete,
+          fees: settled.fees,
+          finalInventory: settled.inventory,
+          policy,
+          walletReceipts,
+        },
+        null,
+        2,
+      ),
+    });
   });
 });

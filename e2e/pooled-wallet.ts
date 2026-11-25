@@ -15,14 +15,22 @@ export async function installPooledWallet(
   urls: ReadonlyMap<number, string>,
   startingAccount: string,
 ) {
+  const writes: { chainId: number; hash: `0x${string}` }[] = [];
   await page.route(/\/__fixture-wallet\/\d+$/, async (route) => {
-    const chain = new URL(route.request().url()).pathname.split('/').at(-1);
-    const url = urls.get(Number(chain));
+    const pathname = new URL(route.request().url()).pathname;
+    const chainId = Number(pathname.split('/').at(-1));
+    const url = urls.get(chainId);
     if (!url) {
       await route.abort();
       return;
     }
     const response = await route.fetch({ url, maxRedirects: 0 });
+    const call = route.request().postDataJSON() as { method?: string };
+    if (call.method === 'eth_sendTransaction') {
+      const payload = (await response.json()) as { result?: `0x${string}` };
+      if (payload.result && /^0x[0-9a-f]{64}$/i.test(payload.result))
+        writes.push({ chainId, hash: payload.result });
+    }
     await route.fulfill({ response });
   });
   await page.addInitScript((initial) => {
@@ -122,4 +130,5 @@ export async function installPooledWallet(
       },
     };
   }, startingAccount);
+  return writes;
 }

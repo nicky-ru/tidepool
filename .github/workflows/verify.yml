@@ -18,12 +18,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm verify
-      - run: git diff --exit-code -- packages/shared/src/abis.ts
+      - run: git diff --exit-code -- packages/shared/src/abis.ts packages/shared/src/v02/abis.ts docs/v0.2/compiled-interfaces.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: failure()
         with:
           name: verification-reports
           path: |
             playwright-report/
-            reports/
+            reports/duplication/jscpd-report.json
+            reports/v02/*/deployment.json
           retention-days: 7
