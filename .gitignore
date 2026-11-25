@@ -19,3 +19,4 @@ packages/contracts/ignition/deployments/testnet-001/*
 *.sqlite-wal
 *.sqlite-shm
 *.sqlite-journal
+.DS_Store
