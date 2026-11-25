@@ -1,0 +1,9 @@
+reports/
+**/.env
+**/.env.*
+**/*.sqlite*
+**/*.pem
+**/*.key
+packages/contracts/ignition/deployments/
+test-results/
+playwright-report/

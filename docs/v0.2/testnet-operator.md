@@ -43,7 +43,7 @@ Keep the journals under `packages/contracts/ignition/deployments/<release>-<chai
 
 ## Participant handoff
 
-Start the web app and services with the exported file in `POOLED_DEPLOYMENT`. [Service configuration](local-services.md#run-the-services-against-pooled-testnet-002) On `/treasury`, connect a merchant wallet with test gas and create a vault on Base Sepolia or Unichain Sepolia. After the receipt confirms, sign and publish that chain’s x402 settings. The merchant can withdraw free USDC and can separately authorize a Sweep with a Lasna mandate. On `/liquidity`, connect any wallet with canonical test USDC and test gas, approve the pool vault and queue a deposit. The operator closes and prices the epoch, and the LP verifies the shares on Lasna after both chains apply the allocation.
+Start the web app and services with the exported file in `POOLED_DEPLOYMENT`. [Service configuration](local-services.md#run-the-services-against-pooled-testnet-002) On `/treasury`, connect a merchant wallet with test gas and create a vault on Base Sepolia or Unichain Sepolia. After the receipt confirms, sign and publish that chain’s x402 settings. The merchant can withdraw free USDC and can separately authorize a Sweep with a Lasna mandate. From `/pools`, open the pool detail and connect any wallet with canonical test USDC and test gas, approve the pool vault and queue a deposit. The operator closes and prices the epoch, and the LP verifies the shares on Lasna after both chains apply the allocation.
 
 ## Public preflight on 2026-11-25
 

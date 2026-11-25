@@ -1,13 +1,30 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+button:not(:disabled) {
+  cursor: pointer;
+}
 .p02-shell {
   color-scheme: light;
-  --ink: #162923;
-  --muted: #50645b;
-  --line: #d8e2dc;
+  --ink: #172c40;
+  --muted: #496276;
+  --line: #d6e2eb;
   --paper: #ffffff;
-  --ground: #f3f6f2;
-  --soft: #e9f0eb;
-  --accent: #1c523f;
-  --accent-deep: #153b30;
+  --ground: #f2f7fb;
+  --soft: #e4eff7;
+  --accent: #195781;
+  --accent-deep: #153d60;
   --focus: #286fc0;
   min-height: 100vh;
   background: var(--ground);

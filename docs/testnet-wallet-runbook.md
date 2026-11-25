@@ -1,5 +1,7 @@
 # Reactive402 testnet wallet runbook
 
+This historical runbook targets v0.1. For the current pooled release, use the [v0.2 testnet operator runbook](v0.2/testnet-operator.md).
+
 Prepare the wallets and gas for Lasna, Base Sepolia, Ethereum Sepolia, and Unichain Sepolia, then deploy the contracts with Hardhat Ignition. The first Sweep uses Unichain Sepolia as the source and Base Sepolia as the preferred chain.
 
 ## Automated wallet and gas setup
@@ -7,7 +9,7 @@ Prepare the wallets and gas for Lasna, Base Sepolia, Ethereum Sepolia, and Unich
 From the repository root, export the four HTTPS RPC variables listed in step 2 and use your funded Foundry wallet alias in place of `firstDev` if it differs.
 
 ```sh
-pnpm --filter @reactive402/contracts setup:testnet --funder firstDev
+pnpm --filter @reactive402/contracts setup:testnet --profile v0.1 --funder firstDev
 ```
 
 This reports the available wallets, balances, and any test USDC still needed. Add `--create-wallets` to create missing encrypted Foundry keystores. On macOS, wallet creation uses Touch ID unless you add `--password-only`. Add `--broadcast` to send native test gas up to the targets in step 3. You can combine both flags. Reruns read on-chain balances and skip transfers to wallets already at their target.
@@ -173,13 +175,13 @@ printf '' | pbcopy
 Start with the read-only preflight. Use the returned chain and operator balance checks to confirm the four networks and funded signer before broadcasting.
 
 ```sh
-pnpm --filter @reactive402/contracts deploy:testnet --release testnet-001
+pnpm --filter @reactive402/contracts deploy:testnet --profile v0.1 --release testnet-001
 ```
 
 When preflight passes, run the same command with `--broadcast`. Ignition deploys the coordinator on Lasna first and uses its address to deploy the three routers. Review the estimated gas and operator balance reported before each new deployment.
 
 ```sh
-pnpm --filter @reactive402/contracts deploy:testnet --release testnet-001 --broadcast
+pnpm --filter @reactive402/contracts deploy:testnet --profile v0.1 --release testnet-001 --broadcast
 ```
 
 Keep the journals under `packages/contracts/ignition/deployments/testnet-001-<chainId>/`. Reuse the release ID with the same inputs and bytecode to resume a partial deployment. Use a fresh release ID for changed contract code or constructor inputs. [Ignition deployment resumption](https://hardhat.org/ignition/docs/guides/deploy)

@@ -22,3 +22,8 @@ For live matches, store machine-readable JSON with:
 - outcome and any manual recovery actions.
 
 Redact secrets and credential-bearing URLs. Link explorer URLs generated from the manifest. Do not substitute screenshots for verifiable hashes.
+
+## Live cost reports
+
+- [Tidepool pooled walkthrough, November 25](pooled-testnet-002-costs.md) with [per-transaction costs](pooled-testnet-002-fees.csv).
+- [Historical v0.1 first-Sweep costs](first-live-sweep-fees.csv) associated with the [original match](first-live-sweep.md).

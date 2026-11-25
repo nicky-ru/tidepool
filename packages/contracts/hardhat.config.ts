@@ -33,7 +33,7 @@ export default defineConfig({
         name: 'profile',
         type: ArgumentType.STRING,
         description: 'Testnet funding profile (v0.1 or v0.2)',
-        defaultValue: 'v0.1',
+        defaultValue: 'v0.2',
       })
       .addOption({
         name: 'funder',
@@ -62,7 +62,7 @@ export default defineConfig({
         name: 'profile',
         type: ArgumentType.STRING,
         description: 'Testnet deployment profile (v0.1 or v0.2)',
-        defaultValue: 'v0.1',
+        defaultValue: 'v0.2',
       })
       .addOption({
         name: 'release',

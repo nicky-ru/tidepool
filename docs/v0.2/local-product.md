@@ -6,7 +6,7 @@ Start the three EVMs, provision a fresh deployment, and start the local relay, f
 POOLED_DEPLOYMENT=/absolute/path/to/deployment.json pnpm --filter @reactive402/web dev --host 127.0.0.1
 ```
 
-Open `/pools` at the address printed by Vite. Browse the pool without a wallet. Connect an admitted local wallet to fund a deposit or review a redemption at `/liquidity`. The amount comes from that wallet's USDC balance. An operator closes and prices the share epoch before a queued deposit becomes a credited position. Fresh local setup funds the second provider and first merchant wallets with 20 Base USDC each for deposits.
+Open `/pools` at the address printed by Vite. Browse the pool without a wallet. Open the pool detail and connect an admitted local wallet to fund a deposit. Use `/liquidity` to review the request, credited shares, or a redemption. The amount comes from that wallet's USDC balance. An operator closes and prices the share epoch before a queued deposit becomes a credited position. Fresh local setup funds the second provider and first merchant wallets with 20 Base USDC each for deposits.
 
 The manifest lists the demo addresses under `providers`, `merchants` and `operator`. Use the corresponding disposable local accounts from the Hardhat nodes in an isolated wallet profile. Base, Unichain and Lasna use chain IDs 31337, 31338 and 31339, with loopback RPC ports 9545, 9546 and 9547.
 

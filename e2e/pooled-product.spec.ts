@@ -535,6 +535,7 @@ test('pooled product journeys use wallet transactions and restored protocol stat
       .getByRole('button', { name: 'Switch to Unichain', exact: true })
       .click();
     await page.getByRole('button', { name: 'Confirm reserve top-up' }).click();
+    await continueToWallet(page);
     await expect(
       page.getByRole('status').filter({ hasText: 'Native reserve top-up' }),
     ).toContainText('Transaction confirmed on this chain.');

@@ -19,4 +19,8 @@ During payout processing, the Lasna coordinator emitted `ChainReadiness` events 
 
 - **4 seconds** from payment inclusion to the later payout by block timestamp. The Unichain payout was four blocks after the purchase. The Base payout’s timestamp was **3 seconds** after the purchase. Lasna took **2 seconds** from `MatchOpened` to `COMMIT`, then **3 seconds** to `COMPLETED`.
 - Lasna’s open block is timestamped one second before the Unichain payment block. Treat cross-chain deltas as block-clock observations from one run. Wall-clock delivery and time to finality were unmeasured.
-- Payout receipts used **149,910 gas** on Unichain and **149,953 gas** on Base. The facilitator’s stored envelope records a **200,000 gas limit** for the purchase. Actual facilitator gas used, Lasna charges, per-router callback charges, and individual prepare and acknowledgment receipts remain unmeasured in this baseline. [Reactive fee accounting](https://dev.reactive.network/economy#fee-model)
+- Payout receipts used **149,910 gas** on Unichain and **149,953 gas** on Base. The facilitator’s stored envelope records a **200,000 gas limit** for the purchase. The November 26 backfill recovered actual facilitator gas, Lasna charges and both routers’ callback expenses. [Reactive fee accounting](https://dev.reactive.network/economy#fee-model)
+
+## November 26 archive backfill
+
+The facilitator spent 128,610,000,274 wei on the purchase. Four origin callbacks drew 0.0000039140442 ETH in total from router reserves, and seven Lasna reactions drew 0.2390609 lREACT from the coordinator reserve. The ledger records both prepares, both payouts, the full sender fees, and the provider charges. [Per-transaction costs](first-live-sweep-fees.csv)

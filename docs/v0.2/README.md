@@ -1,5 +1,7 @@
 # v0.2 builder handoff • pooled treasury Sweeps
 
+For the Tidepool product, start with the [frontend handoff](frontend-handoff.md) and [public testnet walkthrough](testnet-walkthrough.md).
+
 Build an automated cross-chain rebalancer for micropayment revenue. A merchant keeps collecting x402 USDC into its own vaults and can authorize pooled inventory to deliver usable treasury funds on another chain. Independent liquidity providers and merchants with idle working capital can own shares in the same pool. A merchant can use either service independently.
 
 ## Start a sprint

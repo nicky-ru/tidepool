@@ -79,6 +79,12 @@ export default function PooledApp() {
       ]
     : [
         {
+          href: '/treasury',
+          label: 'Treasury',
+          icon: Wallet,
+          active: entry === 'treasury',
+        },
+        {
           href: '/pools',
           label: 'Pools',
           icon: LayoutGrid,
@@ -89,12 +95,6 @@ export default function PooledApp() {
           label: 'My liquidity',
           icon: Droplets,
           active: entry === 'liquidity',
-        },
-        {
-          href: '/treasury',
-          label: 'Treasury',
-          icon: Wallet,
-          active: entry === 'treasury',
         },
       ];
   let content;
@@ -113,7 +113,7 @@ export default function PooledApp() {
                   : 'Pools'
           }
         >
-          Reactive402 pooled treasury
+          Tidepool pooled treasury
         </PageHead>
         {config.error ? (
           <Notice alert>
@@ -179,7 +179,7 @@ export default function PooledApp() {
           <div className="p02-top-tools">
             <a
               className="p02-workspace-link"
-              href={operator ? '/pools' : '/operator/v02'}
+              href={operator ? '/treasury' : '/operator/v02'}
             >
               <Shield size={16} aria-hidden="true" />
               {operator ? 'Participant' : 'Operator'}{' '}
@@ -235,10 +235,7 @@ export default function PooledApp() {
         {content}
       </main>
       <footer className="p02-footer">
-        <span>Reactive402 · Pooled treasury</span>
-        <a href="/">
-          Open v0.1 workspace <ArrowUpRight size={14} aria-hidden="true" />
-        </a>
+        <span>Tidepool · Pooled treasury</span>
       </footer>
     </div>
   );

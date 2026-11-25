@@ -1,4 +1,9 @@
-import { getAbiItem, isAddressEqual, type Address } from 'viem';
+import {
+  decodeAbiParameters,
+  getAbiItem,
+  isAddressEqual,
+  type Address,
+} from 'viem';
 import type {
   PooledDeployment,
   PooledIntentView,
@@ -91,16 +96,22 @@ export async function originLegs(
           }),
         block,
       );
-      const latest = evidence
-        .reverse()
-        .find(
-          (item) =>
-            item.args.deploymentId === d.deploymentId &&
-            item.args.subject === matchId &&
-            item.args.kind === 1 &&
-            isAddressEqual(item.args.vault, vault) &&
-            isAddressEqual(item.args.token, route.token),
-        );
+      const legFields = getAbiItem({ abi: router.abi, name: 'legs' }).outputs;
+      const matching = evidence
+        .filter(
+          ({ args }) =>
+            args.deploymentId === d.deploymentId &&
+            args.subject === matchId &&
+            args.kind === 1 &&
+            isAddressEqual(args.vault, vault) &&
+            isAddressEqual(args.token, route.token),
+        )
+        .map((item) => ({
+          item,
+          fields: decodeAbiParameters(legFields, item.args.data),
+        }));
+      const receipt = matching.find(({ fields }) => fields[3] === leg[3])?.item;
+      const allocation = matching.find(({ fields }) => fields[4])?.item;
       return {
         chainId,
         router: router.address,
@@ -108,8 +119,9 @@ export async function originLegs(
         amount: leg[2],
         state: leg[3],
         allocated: leg[4],
-        txHash: latest?.transactionHash,
-        blockNumber: latest?.blockNumber,
+        txHash: receipt?.transactionHash,
+        blockNumber: receipt?.blockNumber,
+        allocationHash: allocation?.transactionHash,
         checkedAt: block.number,
       };
     }),

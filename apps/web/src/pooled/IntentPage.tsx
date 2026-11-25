@@ -24,6 +24,7 @@ import {
   Panel,
   Receipt,
   Reference,
+  TransactionRef,
   SignButton,
 } from './ui.js';
 
@@ -337,11 +338,22 @@ function IntentDetail({
               </p>
               {leg.txHash ? (
                 <p>
-                  Origin receipt <Reference value={leg.txHash} full /> · block{' '}
-                  {leg.blockNumber?.toString()}
+                  Origin receipt{' '}
+                  <TransactionRef chain={leg.chainId} hash={leg.txHash} full />{' '}
+                  · block {leg.blockNumber?.toString()}
                 </p>
               ) : (
                 <p>No matching origin receipt.</p>
+              )}
+              {index === 0 && leg.allocationHash && (
+                <p>
+                  Fee allocation{' '}
+                  <TransactionRef
+                    chain={leg.chainId}
+                    hash={leg.allocationHash}
+                    full
+                  />
+                </p>
               )}
               {leg.state === 4 &&
                 account &&
@@ -355,6 +367,16 @@ function IntentDetail({
                     Retry bound payout
                   </SignButton>
                 )}
+              {index === 0 && leg.allocationHash && (
+                <p>
+                  Fee allocation{' '}
+                  <TransactionRef
+                    chain={leg.chainId}
+                    hash={leg.allocationHash}
+                    full
+                  />
+                </p>
+              )}
               {leg.state === 4 &&
                 account &&
                 !operator &&

@@ -17,8 +17,7 @@ import {
   type ExactEvmPayloadV2,
 } from '@x402/evm';
 import { ExactEvmScheme } from '@x402/evm/exact/client';
-import { paymentOptions, PURCHASE_AMOUNT } from '@reactive402/shared';
-import { loadTestnetTreasury } from '@reactive402/shared/testnet-server';
+import { PURCHASE_AMOUNT } from '@reactive402/shared';
 import { privateKeyToAccount } from 'viem/accounts';
 import {
   formatUnits,
@@ -137,92 +136,63 @@ async function reviewSponsorship(
   }
 }
 if (process.argv[1]?.endsWith('/buyer.ts')) {
-  const url = process.env.RESOURCE_URL ?? 'http://127.0.0.1:3001/report';
+  const url = process.env.RESOURCE_URL;
+  if (!url) throw new Error('Set RESOURCE_URL to a merchant report URL');
   const chainId = Number(process.env.PAYMENT_CHAIN_ID ?? 31337);
-  if (
-    (process.env.TESTNET_RELEASE ||
-      !['127.0.0.1', 'localhost'].includes(new URL(url).hostname)) &&
-    process.env.ALLOW_TESTNET_PURCHASE !== 'yes'
-  )
-    throw new Error(
-      'Testnet or remote purchase requires ALLOW_TESTNET_PURCHASE=yes',
-    );
   const key = process.env.BUYER_PRIVATE_KEY;
   if (!key || !/^0x[0-9a-fA-F]{64}$/.test(key))
     throw new Error('Supply disposable BUYER_PRIVATE_KEY locally');
-  const testnet = await loadTestnetTreasury();
-  let expected: ExpectedPayment | undefined;
   let review: ((payment: PaymentPayload) => Promise<void>) | undefined;
   const reviewSponsor = process.env.BUYER_REVIEW_SPONSOR;
-  if (reviewSponsor && (!process.env.POOLED_DEPLOYMENT || !process.stdin.isTTY))
+  if (reviewSponsor && !process.stdin.isTTY)
+    throw new Error('Purchase review requires an interactive terminal');
+  const { deployment, clients, loadEndpoint } = await pooledServiceEnvironment(
+    process.env,
+    (path) => readFile(path, 'utf8'),
+    false,
+  );
+  if (
+    deployment.release === 'pooled-testnet-002' &&
+    process.env.ALLOW_TESTNET_PURCHASE !== 'yes'
+  )
     throw new Error(
-      'Purchase review requires a pooled deployment and an interactive terminal',
+      'Set ALLOW_TESTNET_PURCHASE=yes for the public pooled report',
     );
-  if (process.env.POOLED_DEPLOYMENT) {
-    if (testnet) throw new Error('Choose one deployment');
-    const { deployment, clients, loadEndpoint } =
-      await pooledServiceEnvironment(
-        process.env,
-        (path) => readFile(path, 'utf8'),
-        false,
-      );
-    if (
-      deployment.release === 'pooled-testnet-002' &&
-      process.env.ALLOW_TESTNET_PURCHASE !== 'yes'
-    )
-      throw new Error(
-        'Set ALLOW_TESTNET_PURCHASE=yes for the public pooled report',
-      );
-    const resource = new URL(url);
-    if (
-      resource.protocol !== 'http:' ||
-      !['127.0.0.1', 'localhost'].includes(resource.hostname)
-    )
-      throw new Error('Local pooled buyer requires loopback');
-    const merchantId = /^\/merchants\/(0x[0-9a-fA-F]{64})\/report$/.exec(
-      resource.pathname.replace(/^\/api\/v02(?=\/)/, ''),
-    )?.[1] as Hex | undefined;
-    if (!merchantId) throw new Error('Choose a merchant report path');
-    const acceptance = new PooledAcceptance(
-      deployment,
-      clients,
-      loadEndpoint,
-      () => undefined,
-    );
-    const route = (await acceptance.read(merchantId)).accepts.find(
-      ({ network }) => network === `eip155:${chainId}`,
-    );
-    if (!route) throw new Error('Merchant payment chain is unavailable');
-    if (reviewSponsor) {
-      const rpc = clients.get(chainId)!;
-      if ((await rpc.getChainId()) !== chainId)
-        throw new Error('Purchase review RPC has the wrong chain');
-      const sponsor = getAddress(reviewSponsor);
-      review = (payment) => reviewSponsorship(rpc, sponsor, payment);
-    }
-    expected = {
-      asset: route.asset,
-      payTo: route.payTo,
-      maximum: PURCHASE_AMOUNT,
-      exact: true,
-      domain: route.extra,
-      scope: route.extra,
-    };
-  } else if (testnet) {
-    const config = await testnet.adapter.readConfiguration();
-    const route = paymentOptions(config, Date.now()).find(
-      ({ network }) => network === `eip155:${chainId}`,
-    );
-    if (!route)
-      throw new Error('Payment chain must be registered, ready and accepted');
-    expected = {
-      asset: route.asset,
-      payTo: route.payTo,
-      maximum: PURCHASE_AMOUNT,
-      exact: true,
-      domain: route.extra,
-    };
+  const resource = new URL(url);
+  if (
+    resource.protocol !== 'http:' ||
+    !['127.0.0.1', 'localhost'].includes(resource.hostname)
+  )
+    throw new Error('Local pooled buyer requires loopback');
+  const merchantId = /^\/merchants\/(0x[0-9a-fA-F]{64})\/report$/.exec(
+    resource.pathname.replace(/^\/api\/v02(?=\/)/, ''),
+  )?.[1] as Hex | undefined;
+  if (!merchantId) throw new Error('Choose a merchant report path');
+  const acceptance = new PooledAcceptance(
+    deployment,
+    clients,
+    loadEndpoint,
+    () => undefined,
+  );
+  const route = (await acceptance.read(merchantId)).accepts.find(
+    ({ network }) => network === `eip155:${chainId}`,
+  );
+  if (!route) throw new Error('Merchant payment chain is unavailable');
+  if (reviewSponsor) {
+    const rpc = clients.get(chainId)!;
+    if ((await rpc.getChainId()) !== chainId)
+      throw new Error('Purchase review RPC has the wrong chain');
+    const sponsor = getAddress(reviewSponsor);
+    review = (payment) => reviewSponsorship(rpc, sponsor, payment);
   }
+  const expected: ExpectedPayment = {
+    asset: route.asset,
+    payTo: route.payTo,
+    maximum: PURCHASE_AMOUNT,
+    exact: true,
+    domain: route.extra,
+    scope: route.extra,
+  };
   const response = await buyReport(url, chainId, key as Hex, expected, review);
   console.log(response.status, await response.text());
   if (!response.ok) {
@@ -238,7 +208,7 @@ if (process.argv[1]?.endsWith('/buyer.ts')) {
         settlement.network !== `eip155:${chainId}`
       )
         process.exitCode = 1;
-    } else if (testnet || process.env.POOLED_DEPLOYMENT) {
+    } else {
       throw new Error('Paid response missing settlement receipt');
     }
   }

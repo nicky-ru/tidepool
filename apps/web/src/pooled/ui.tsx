@@ -1,12 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react';
-import {
-  ArrowRight,
-  Box,
-  Clock3,
-  Database,
-  Layers3,
-  Wallet,
-} from 'lucide-react';
+import { ArrowRight, Box, Clock3, Database, Waves, Wallet } from 'lucide-react';
 import type { PooledObservation } from '@reactive402/shared/pooled';
 import {
   chainName,
@@ -94,6 +87,35 @@ export function Reference({
     </code>
   );
 }
+const explorers: Record<number, string> = {
+  84532: 'https://sepolia.basescan.org',
+  1301: 'https://sepolia.uniscan.xyz',
+  5318007: 'https://lasna.reactscan.net',
+};
+export function TransactionRef({
+  chain,
+  hash,
+  full = false,
+}: {
+  chain: number;
+  hash: string;
+  full?: boolean;
+}) {
+  const explorer = explorers[chain];
+  const reference = <Reference value={hash} full={full} />;
+  return explorer ? (
+    <a
+      href={`${explorer}/tx/${hash}`}
+      target="_blank"
+      rel="noreferrer"
+      aria-label={`View transaction ${hash} on ${chainName(chain)} explorer`}
+    >
+      {reference}
+    </a>
+  ) : (
+    reference
+  );
+}
 export function Observation({ value }: { value: PooledObservation | null }) {
   return value ? (
     <span className="p02-observation">
@@ -145,7 +167,7 @@ export function Receipt({ action }: { action: ActionState }) {
                   ? 'Transaction reverted. Review current state and retry.'
                   : 'Transaction submitted · awaiting receipt.'}
           </p>
-          <Reference value={tx.hash} full />
+          <TransactionRef chain={tx.chain} hash={tx.hash} full />
           {receiptError && (
             <button
               type="button"
@@ -410,13 +432,11 @@ export function Empty({ children }: { children: ReactNode }) {
 }
 export function Brand({ operator }: { operator: boolean }) {
   return (
-    <a href={operator ? '/operator/v02' : '/pools'} className="p02-brand">
+    <a href={operator ? '/operator/v02' : '/treasury'} className="p02-brand">
       <span>
-        <Layers3 size={23} aria-hidden="true" />
+        <Waves size={23} aria-hidden="true" />
       </span>
-      <strong>
-        Reactive<span>402</span>
-      </strong>
+      <strong>Tidepool</strong>
     </a>
   );
 }

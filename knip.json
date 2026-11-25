@@ -16,7 +16,6 @@
       "entry": [
         "src/index.ts",
         "test/**/*.ts",
-        "scripts/dashboard-fixture.ts",
         "scripts/deploy-pooled-local.ts",
         "scripts/relay-pooled-local.ts",
         "scripts/setup-pooled-services.ts"
@@ -32,7 +31,7 @@
       "ignoreBinaries": ["cast"]
     },
     "apps/web": {
-      "entry": ["src/index.ts", "test/integrated-dashboard.tsx"],
+      "entry": ["src/main.tsx"],
       "project": ["src/**/*.{ts,tsx,css}"]
     }
   }

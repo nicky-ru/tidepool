@@ -45,6 +45,7 @@ import {
   Panel,
   Receipt,
   Reference,
+  TransactionRef,
   SignButton,
 } from './ui.js';
 
@@ -680,11 +681,19 @@ export function Liquidity(context: PoolContext) {
                         </p>
                         <div className="p02-references">
                           <span>
-                            Deposit <Reference value={item.transactionHash} />
+                            Deposit{' '}
+                            <TransactionRef
+                              chain={item.chainId}
+                              hash={item.transactionHash}
+                            />
                           </span>
                           {item.creditHash && (
                             <span>
-                              Credit <Reference value={item.creditHash} />
+                              Credit{' '}
+                              <TransactionRef
+                                chain={d.coordinator.chainId}
+                                hash={item.creditHash}
+                              />
                             </span>
                           )}
                         </div>
@@ -755,7 +764,11 @@ export function Liquidity(context: PoolContext) {
                           </Chip>
                         </header>
                         <p>
-                          Request <Reference value={exit.transactionHash} />
+                          Request{' '}
+                          <TransactionRef
+                            chain={d.coordinator.chainId}
+                            hash={exit.transactionHash}
+                          />
                         </p>
                         {exit.claims
                           .filter((claim) => claim.amount > 0n)

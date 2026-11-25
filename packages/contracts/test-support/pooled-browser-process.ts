@@ -61,10 +61,10 @@ export async function withPooledBrowser<T>(
     const env = {
       POOLED_DEPLOYMENT: path,
       RPC_URLS_JSON: JSON.stringify(Object.fromEntries(urls)),
-      POOLED_MERCHANT_URL: 'http://127.0.0.1:3001',
-      FACILITATOR_URL: 'http://127.0.0.1:3002',
-      POOLED_TREASURY_URL: 'http://127.0.0.1:3003',
-      POOLED_TREASURY_PORT: '3003',
+      POOLED_MERCHANT_URL: 'http://127.0.0.1:18301',
+      FACILITATOR_URL: 'http://127.0.0.1:18302',
+      POOLED_TREASURY_URL: 'http://127.0.0.1:18303',
+      POOLED_TREASURY_PORT: '18303',
     };
     await processFor([...contracts, 'setup:pooled-services'], env).success();
     function serviceArgs(pkg: string, role: string, source: string) {
@@ -83,11 +83,11 @@ export async function withPooledBrowser<T>(
       processFor([...contracts, 'relay:pooled-local'], env),
       processFor(serviceArgs('facilitator', 'facilitator', 'local'), {
         ...env,
-        PORT: '3002',
+        PORT: '18302',
       }),
       processFor(serviceArgs('merchant-api', 'merchant', 'local'), {
         ...env,
-        PORT: '3001',
+        PORT: '18301',
       }),
       processFor(
         serviceArgs('merchant-api', 'treasury', 'pooled-treasury-local'),
@@ -109,7 +109,7 @@ export async function withPooledBrowser<T>(
     const appUrl = () => /http:\/\/127\.0\.0\.1:\d+\//.exec(web.output())?.[0];
     await waitFor(appUrl, [web]);
     const treasury = async () => {
-      const response = await fetch('http://127.0.0.1:3003/treasury');
+      const response = await fetch('http://127.0.0.1:18303/treasury');
       if (!response.ok) throw new Error('Treasury is synchronizing');
       return (await response.json()) as PooledTreasuryView;
     };
@@ -347,7 +347,14 @@ export async function withPooledBrowser<T>(
                   appUrl()!,
                 ).href,
               }
-            : env,
+            : {
+                ...env,
+                RESOURCE_URL:
+                  env.POOLED_MERCHANT_URL +
+                  '/merchants/' +
+                  deployment.merchants[0]!.merchantId +
+                  '/report',
+              },
         ).success(),
     };
   }

@@ -72,7 +72,20 @@
       "blockTimestampUnix": 1795340068,
       "events": ["MatchOpened"]
     },
-    "prepareAndAcknowledgments": null,
+    "prepareAndAcknowledgments": {
+      "originPrepareReceipts": [
+        {
+          "chainId": 1301,
+          "transactionHash": "0x9b4a3f976ea2159ef5f7b5cb4f1c95dd3223e1a8f78aacb2993ed3190e96e717",
+          "blockNumber": 68487643
+        },
+        {
+          "chainId": 84532,
+          "transactionHash": "0x743ca0d3d2875ce47b910d0055ee794845ebf642c8c31291dc207d9403a637e8",
+          "blockNumber": 62091010
+        }
+      ]
+    },
     "commit": {
       "chainId": 5318007,
       "transactionHash": "0x3be0316ca667198501009ff1f253edc6bae7b963672468bc9b9b7415454eff38",
@@ -169,11 +182,17 @@
       "signedEnvelopeGasLimit": "200000",
       "signedEnvelopeMaxFeePerGasWei": "1600000",
       "signedEnvelopeMaxPriorityFeePerGasWei": "1000000",
-      "receiptGasUsed": null
+      "receiptGasUsed": "85740",
+      "submitterFeeWei": "128610000274"
     },
-    "lasnaChargesWei": null,
-    "routerCallbackChargesWei": null,
-    "matchWindowReserveAndDebtMeasurements": null
+    "lasnaChargesWei": "239060900000000000",
+    "routerCallbackChargesWei": "3914044200000",
+    "matchWindowReserveAndDebtMeasurements": null,
+    "archiveBackfill": {
+      "date": "2026-11-26",
+      "ledger": "first-live-sweep-fees.csv",
+      "identifiedTransactions": 12
+    }
   },
   "manualRecoveryTransactions": []
 }
