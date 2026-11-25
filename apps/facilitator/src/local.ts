@@ -67,9 +67,16 @@ function sponsor(chainId: number) {
 }
 
 async function pooled() {
-  const { deployment, clients, keys, loadEndpoint } =
+  const { deployment, clients, keys, dynamicKey, loadEndpoint } =
     await pooledServiceEnvironment(process.env, (path) =>
       readFile(path, 'utf8'),
+    );
+  if (
+    deployment.release === 'pooled-testnet-002' &&
+    process.env.ALLOW_TESTNET_SERVICE !== 'yes'
+  )
+    throw new Error(
+      'Set ALLOW_TESTNET_SERVICE=yes to enable testnet sponsorship',
     );
   const acceptance = new PooledAcceptance(
     deployment,
@@ -99,6 +106,7 @@ async function pooled() {
       },
     ),
     keys,
+    dynamicKey,
   );
 }
 

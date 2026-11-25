@@ -12,6 +12,7 @@ import {
 } from './local.js';
 import { coordinatorOperator, originLegs } from './intent-data.js';
 import type { PoolContext } from './PoolPages.js';
+import { registeredMerchant } from './treasury-data.js';
 import {
   ChainTag,
   Chip,
@@ -58,13 +59,10 @@ export function IntentPage(
   );
   const operator = capability.value === true && !capability.error;
   const intent = view?.intents.find((item) => item.matchId === id);
-  const merchant = deployment.merchants.find(
-    (m) => m.merchantId === intent?.terms.merchantId,
-  );
   const boundOwner =
     wallet.account &&
-    merchant &&
-    isAddressEqual(wallet.account, merchant.owner);
+    registeredMerchant(deployment, wallet.account).merchantId ===
+      intent?.terms.merchantId;
   const directRecipient =
     wallet.account &&
     intent &&
@@ -206,7 +204,13 @@ function IntentDetail({
         args: [matchId],
         account,
       });
-      return (await wallet.signer(chainId, account)).writeContract(request);
+      return action.send(
+        wallet,
+        chainId,
+        account,
+        request,
+        `Retry the committed ${usd(leg[2])} transfer to its recorded recipient.`,
+      );
     });
   }
   return (

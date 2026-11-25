@@ -1,3 +1,4 @@
+import { pooledFacilitatorCredential } from '@reactive402/shared/testnet-server';
 import express, { type ErrorRequestHandler } from 'express';
 import { timingSafeEqual } from 'node:crypto';
 import type { PaymentPayload, PaymentRequirements } from '@x402/core/types';
@@ -8,13 +9,16 @@ export { DurableBroadcaster, durableSigner } from './signer.js';
 export function createFacilitatorApp(
   engine: FacilitatorEngine,
   apiKeys: string | ReadonlyMap<`0x${string}`, string>,
+  dynamicKey?: string,
 ) {
   const credentials =
     typeof apiKeys === 'string'
       ? [[undefined, apiKeys] as const]
       : [...apiKeys.entries()];
   if (
-    !credentials.length ||
+    (!credentials.length && !dynamicKey) ||
+    (dynamicKey !== undefined &&
+      (dynamicKey.length < 24 || !engine.merchants)) ||
     credentials.some(([, key]) => key.length < 24) ||
     new Set(credentials.map(([, key]) => key)).size !== credentials.length ||
     Boolean(engine.merchants) !== (typeof apiKeys !== 'string')
@@ -29,18 +33,44 @@ export function createFacilitatorApp(
     res.json({ status: 'running' });
   });
   app.use(async (req, res, next) => {
-    const actual = Buffer.from(req.get('authorization') ?? '');
+    const header = req.get('authorization') ?? '';
+    const actual = Buffer.from(header);
     const credential = credentials.find(([, key]) => {
       const expected = Buffer.from(`Bearer ${key}`);
       return (
         actual.length === expected.length && timingSafeEqual(actual, expected)
       );
     });
-    if (!credential) {
+    const dynamicId = /^Bearer (0x[0-9a-f]{64})\.[0-9a-f]{64}$/.exec(
+      header,
+    )?.[1] as `0x${string}` | undefined;
+    const dynamic =
+      dynamicKey &&
+      dynamicId &&
+      engine.merchants &&
+      timingSafeEqual(
+        actual,
+        Buffer.from(
+          `Bearer ${pooledFacilitatorCredential(dynamicKey, engine.merchants.deploymentId, dynamicId)}`,
+        ),
+      );
+    if (!credential && !dynamic) {
       res.status(401).json({ error: 'unauthorized' });
       return;
     }
-    const [merchantId] = credential;
+    const merchantId = credential?.[0] ?? dynamicId;
+    if (
+      !credential &&
+      req.path === '/settle' &&
+      !(await engine.store.rateLimit(
+        'permissionless-settlement',
+        Date.now(),
+        120,
+      ))
+    ) {
+      res.status(429).json({ error: 'rate_limit' });
+      return;
+    }
     res.locals.merchantId = merchantId;
     if (
       !(await engine.store.rateLimit(

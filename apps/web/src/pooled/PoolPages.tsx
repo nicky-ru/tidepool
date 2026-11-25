@@ -247,10 +247,6 @@ function Deposit({
       ownedShares(d, account!),
     ]);
     const current = terms.sides.find((s) => s.chainId === chainId)!;
-    if (!walletState.admitted)
-      throw new Error(
-        'This funding account needs maker admission on this chain.',
-      );
     if (walletState.balance < value)
       throw new Error(
         `Funding account needs ${usd(value - walletState.balance)} more on ${chainName(chainId)}.`,
@@ -270,7 +266,9 @@ function Deposit({
     if (value <= 0n || minimum === 0n)
       throw new Error('Enter an amount that buys at least one atomic share.');
     if (current.free + value > current.cap || lp.owned + minimum > terms.cap)
-      throw new Error('This amount exceeds the current chain or maker cap.');
+      throw new Error(
+        'This amount exceeds the current chain or per-wallet share cap.',
+      );
     return {
       amount: value,
       minimum,
@@ -310,8 +308,13 @@ function Deposit({
             args: [route.poolVault, proposal.amount],
             account,
           });
-          const signer = await wallet.signer(chainId, account);
-          return signer.writeContract(request);
+          return action.send(
+            wallet,
+            chainId,
+            account,
+            request,
+            `Approve the pool vault to transfer exactly ${usd(proposal.amount)}.`,
+          );
         }
         if (updated.allowance < proposal.amount)
           throw new Error(
@@ -326,8 +329,13 @@ function Deposit({
           args: [proposal.amount, proposal.minimum],
           account,
         });
-        const signer = await wallet.signer(chainId, account);
-        return signer.writeContract(request);
+        return action.send(
+          wallet,
+          chainId,
+          account,
+          request,
+          `Queue ${usd(proposal.amount)} for a minimum of ${shares(proposal.minimum)}.`,
+        );
       },
     );
   }
@@ -380,14 +388,11 @@ function Deposit({
           </div>
           {account && (
             <p>
-              {usd(balance.value?.balance)} in wallet ·{' '}
               {balance.error
                 ? 'Balance read unavailable'
-                : balance.value?.admitted
-                  ? 'Maker admitted'
-                  : balance.value
-                    ? 'Maker admission required on this chain'
-                    : 'Checking maker admission'}
+                : balance.value
+                  ? `${usd(balance.value.balance)} in wallet`
+                  : 'Reading wallet balance…'}
             </p>
           )}
           <label>
@@ -417,9 +422,7 @@ function Deposit({
           <button
             type="button"
             className="p02-secondary"
-            disabled={
-              !account || !canUse || action.busy || !balance.value?.admitted
-            }
+            disabled={!account || !canUse || action.busy || !balance.value}
             onClick={() =>
               void action.run('', chainId, async () => {
                 setProposal(await calculate(parseUsdc(amount)));
@@ -455,7 +458,7 @@ function Deposit({
               </dl>
               <p>
                 Pricing rounds down to an atomic share. A deposit remains
-                pending until the next eligible epoch. A queued deposit can be
+                pending until it is priced in an epoch. A queued deposit can be
                 returned from My liquidity.
               </p>
               <SignButton
@@ -555,8 +558,13 @@ export function Liquidity(context: PoolContext) {
         args: [withdrawal.units, withdrawal.basket],
         account,
       });
-      const signer = await wallet.signer(d.coordinator.chainId, account);
-      return signer.writeContract(request);
+      return action.send(
+        wallet,
+        d.coordinator.chainId,
+        account,
+        request,
+        `Lock ${shares(withdrawal.units)} for redemption in the next eligible epoch.`,
+      );
     });
   }
 
@@ -665,7 +673,9 @@ export function Liquidity(context: PoolContext) {
                         <strong>{usd(item.amount)}</strong>
                         <p>
                           {item.credited === undefined
-                            ? `Minimum ${shares(item.minimum)}`
+                            ? item.state === 4
+                              ? 'USDC returned'
+                              : `Pending share pricing · minimum ${shares(item.minimum)}`
                             : `${shares(item.credited)} credited`}
                         </p>
                         <div className="p02-references">
@@ -700,9 +710,13 @@ export function Liquidity(context: PoolContext) {
                                       args: [item.id],
                                       account,
                                     });
-                                  return (
-                                    await wallet.signer(item.chainId, account)
-                                  ).writeContract(request);
+                                  return action.send(
+                                    wallet,
+                                    item.chainId,
+                                    account,
+                                    request,
+                                    `Return ${usd(item.amount)} from the queue to the funding wallet.`,
+                                  );
                                 },
                               )
                             }
@@ -786,12 +800,13 @@ export function Liquidity(context: PoolContext) {
                                             args: [exit.id],
                                             account,
                                           });
-                                        return (
-                                          await wallet.signer(
-                                            claim.chainId,
-                                            account,
-                                          )
-                                        ).writeContract(request);
+                                        return action.send(
+                                          wallet,
+                                          claim.chainId,
+                                          account,
+                                          request,
+                                          `Claim ${usd(bound[2])} to your wallet.`,
+                                        );
                                       },
                                     )
                                   }
@@ -821,12 +836,13 @@ export function Liquidity(context: PoolContext) {
                                         args: [exit.id],
                                         account,
                                       });
-                                    return (
-                                      await wallet.signer(
-                                        d.coordinator.chainId,
-                                        account,
-                                      )
-                                    ).writeContract(request);
+                                    return action.send(
+                                      wallet,
+                                      d.coordinator.chainId,
+                                      account,
+                                      request,
+                                      `Release this request and unlock ${shares(exit.units)}.`,
+                                    );
                                   },
                                 )
                               }
@@ -850,7 +866,8 @@ export function Liquidity(context: PoolContext) {
               <p>
                 Withdrawals lock shares until a pricing epoch. The basket is
                 limited by current free inventory on each chain. Network fees
-                are payable in native ETH and pool losses can reduce proceeds.
+                are payable in native currency and pool losses can reduce
+                proceeds.
               </p>
               <div className="p02-form">
                 <label>

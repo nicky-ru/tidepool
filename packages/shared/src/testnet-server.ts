@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import {
   createTestnetClients,
   readTestnetPaymentMetadata,
@@ -32,4 +33,15 @@ export async function loadTestnetTreasury() {
     },
   });
   return { adapter, chains, rpcUrls };
+}
+
+export function pooledFacilitatorCredential(
+  secret: string,
+  deploymentId: string,
+  merchantId: string,
+) {
+  const digest = createHmac('sha256', secret)
+    .update(`reactive402:pooled:${deploymentId}:${merchantId}`)
+    .digest('hex');
+  return `${merchantId}.${digest}`;
 }

@@ -1,5 +1,6 @@
 import { abis } from '@reactive402/shared';
 import {
+  derivedPooledMerchant,
   pooledAbis,
   pooledMatchId,
   pooledMerchantVault,
@@ -9,6 +10,7 @@ import {
   type PooledTreasuryView,
   type PooledWireValue,
   type PooledMatchTerms,
+  type PooledMerchant,
   type PooledRoute,
   type TreasuryIntentLimits,
 } from '@reactive402/shared/pooled';
@@ -20,6 +22,7 @@ import {
   parseAbi,
   stringToHex,
   verifyTypedData,
+  zeroAddress,
   zeroHash,
   type Address,
   type Hex,
@@ -51,7 +54,14 @@ const T = parseAbi([
   'event Transfer(address indexed from, address indexed to, uint256 value)',
   'function balanceOf(address) view returns (uint256)',
 ]);
+const providerFees = parseAbi([
+  'function _gasPriceCoeffPer1000() view returns (uint256)',
+  'function _extraGas() view returns (uint256)',
+]);
 const merchantVault = parseAbi([
+  'function owner() view returns (address)',
+  'function token() view returns (address)',
+  'function router() view returns (address)',
   'function freeBalance() view returns (uint256)',
   'function reserved() view returns (uint256)',
 ]);
@@ -85,6 +95,12 @@ function latestLog<T>(logs: T[], match: (row: T) => boolean) {
 }
 
 export interface PooledTreasuryActions {
+  enroll?(
+    owner: Address,
+    chainId: number,
+    vault: Address,
+    actionId: string,
+  ): Promise<Hex>;
   reconcile(chainId: number, vault: Address, actionId: string): Promise<Hex>;
   open(
     terms: PooledMatchTerms,
@@ -153,6 +169,7 @@ export class PooledTreasury {
 
   private async scan() {
     const { coordinator, deploymentId, pool, operator } = this.deployment;
+    const testnet = this.deployment.release === 'pooled-testnet-002';
     const coordTip = await this.journal.sync(
       this.coord,
       coordinator.chainId,
@@ -160,9 +177,10 @@ export class PooledTreasury {
       [
         coordinator.address,
         coordinator.mandates,
-        coordinator.system,
+        ...(testnet ? [] : [coordinator.system]),
         pool.shareRegister,
       ],
+      testnet ? 1n : 0n,
     );
     const read = { ...this.coordinator, blockNumber: coordTip.number };
     const [dep, book, mandates, admin] = await Promise.all([
@@ -196,7 +214,10 @@ export class PooledTreasury {
         client,
         route.chainId,
         BigInt(route.startBlock),
-        scope(route),
+        testnet
+          ? scope(route).filter((address) => !same(address, route.token))
+          : scope(route),
+        testnet ? 1n : 0n,
       );
       tips.set(route.chainId, tip);
       const [binding, poolBinding, routerDep, routerCoord] = await Promise.all([
@@ -249,6 +270,7 @@ export class PooledTreasury {
     vault: Address,
     origins: ScopedLog[],
     coordinatorLogs: ScopedLog[],
+    subject: Hex,
   ) {
     const related = (row: ScopedLog) => {
       if (same(row.emitter, route.token)) {
@@ -285,7 +307,7 @@ export class PooledTreasury {
         origin.deploymentId !== this.deployment.deploymentId ||
         !same(origin.token, route.token) ||
         !same(origin.vault, vault) ||
-        origin.subject !== zeroHash
+        origin.subject !== subject
       )
         continue;
       const [generation, cash, free] = decodeAbiParameters(
@@ -298,7 +320,13 @@ export class PooledTreasury {
         free !== args.free
       )
         continue;
-      const cacheKey = row.txHash + ':' + row.blockHash;
+      // On Lasna only the system can feed the coordinator. Match its emitted
+      // origin position and values to the independently indexed router receipt.
+      if (this.deployment.release === 'pooled-testnet-002') {
+        snapshots.push({ cash, free, log: matching });
+        continue;
+      }
+      const cacheKey = row.txHash + ':' + row.blockHash + ':' + row.logIndex;
       let valid = this.journal.get<boolean>('verified_snapshot', cacheKey);
       if (valid === null) {
         const relay = await this.coord.getTransaction({ hash: row.txHash });
@@ -345,6 +373,7 @@ export class PooledTreasury {
     origins: ScopedLog[],
     coordinatorLogs: ScopedLog[],
     now: bigint,
+    subject: Hex = zeroHash,
   ) {
     const pool = same(vault, route.poolVault);
     const client = this.client(route.chainId);
@@ -353,6 +382,7 @@ export class PooledTreasury {
       vault,
       origins,
       coordinatorLogs,
+      subject,
     );
     const [observed, cash, free, reserved] = await Promise.all([
       this.coord.readContract({
@@ -507,6 +537,63 @@ export class PooledTreasury {
     }
   }
 
+  private async reserveBudget(chainId: number, provider: Address) {
+    if (this.deployment.release === 'local-v02-001')
+      return localPricing.minimumNativeReserve;
+    const client = this.client(chainId);
+    const read = { abi: providerFees, address: provider } as const;
+    const [gasPrice, coefficient, extra] = await Promise.all([
+      client.getGasPrice(),
+      client.readContract({ ...read, functionName: '_gasPriceCoeffPer1000' }),
+      client.readContract({ ...read, functionName: '_extraGas' }),
+    ]);
+    // Include a snapshot and a round of pool reconciliation, plus both
+    // settlement legs and allocation. Gas limits are ceilings, with a price
+    // buffer for delivery after the current block.
+    const lasna = chainId === this.deployment.coordinator.chainId;
+    const operations = lasna ? 10n : 5n;
+    const gasLimit = lasna ? 900_000n : 5_000_000n;
+    const projected =
+      (operations * (gasLimit + extra) * gasPrice * 2n * coefficient + 999n) /
+      1000n;
+    return projected > localPricing.minimumNativeReserve
+      ? projected
+      : localPricing.minimumNativeReserve;
+  }
+
+  private async canonicalVault(
+    route: PooledRoute,
+    blockNumber: bigint,
+    merchant: PooledMerchant,
+    vault: Address,
+  ) {
+    const client = this.client(route.chainId);
+    const custody = { abi: merchantVault, address: vault, blockNumber };
+    const router = { abi: R, address: route.router, blockNumber };
+    const [binding, canonical, owner, token, source] = await Promise.all([
+      client.readContract({
+        ...router,
+        functionName: 'merchantVault',
+        args: [merchant.merchantId],
+      }),
+      client.readContract({
+        ...router,
+        functionName: 'canonicalMerchant',
+        args: [vault],
+      }),
+      client.readContract({ ...custody, functionName: 'owner' }),
+      client.readContract({ ...custody, functionName: 'token' }),
+      client.readContract({ ...custody, functionName: 'router' }),
+    ]);
+    return (
+      same(binding, vault) &&
+      canonical === merchant.merchantId &&
+      same(owner, merchant.owner) &&
+      same(token, route.token) &&
+      same(source, route.router)
+    );
+  }
+
   private async run(automate: boolean) {
     const { deployment, journal, actions } = this;
     const { coordinator, pool, routes } = deployment;
@@ -553,7 +640,7 @@ export class PooledTreasury {
     ]);
     const balanceMap = new Map<string, Balance>();
     const lookup = (chain: number, vault: Address) =>
-      balanceMap.get(chain + ':' + vault)!;
+      balanceMap.get(chain + ':' + vault.toLowerCase())!;
     const feeRead = (
       chainId: number,
       provider: Address,
@@ -637,7 +724,7 @@ export class PooledTreasury {
             ...route.merchantVaults.map((v) => v.vault),
           ].map(async (vault) =>
             balanceMap.set(
-              chainId + ':' + vault,
+              chainId + ':' + vault.toLowerCase(),
               await this.readBalance(
                 route,
                 vault,
@@ -673,6 +760,11 @@ export class PooledTreasury {
       }),
     );
     feeReserves.sort((a, b) => a.chainId - b.chainId);
+    const budgets = await Promise.all(
+      feeReserves.map(({ chainId, provider }) =>
+        this.reserveBudget(chainId, provider).catch(() => null),
+      ),
+    );
     const unavailable =
       paused || routerPauses.some(Boolean)
         ? 'treasury_paused'
@@ -686,14 +778,17 @@ export class PooledTreasury {
                 )
               ? 'target_band_revision_mismatch'
               : feeReserves.some(
-                    ({ reserve, debt }) =>
-                      debt > 0n || reserve < localPricing.minimumNativeReserve,
+                    ({ reserve, debt }, index) =>
+                      debt > 0n ||
+                      budgets[index] == null ||
+                      reserve < budgets[index]!,
                   )
                 ? 'native_funding'
                 : inventory.some((i) => i.deficit > 0n)
                   ? 'pool_deficit'
                   : null;
-    if (automate && !unavailable)
+    const testnet = deployment.release === 'pooled-testnet-002';
+    if (automate && !unavailable && !testnet)
       for (const route of routes)
         for (const vault of [
           route.poolVault,
@@ -742,25 +837,59 @@ export class PooledTreasury {
     });
     const intents = await this.intents(logs, coordTip.number, now, automate);
     const policies = [];
+    const mandateLogs = journal.logs(coordinator.chainId, coordinator.mandates);
+    const configured = new Set(
+      mandateLogs.flatMap((l) => {
+        const update = event(l, M, 'PolicyUpdated');
+        return update ? [update.merchantId] : [];
+      }),
+    );
+    const merchants = new Map(
+      deployment.merchants.map((m) => [m.merchantId, m]),
+    );
+    const dynamic = new Map<Hex, Map<number, Address>>();
+    for (const route of routes)
+      for (const log of originLogs.get(route.chainId)!) {
+        if (!same(log.emitter, route.router)) continue;
+        const created = event(log, R, 'MerchantVaultCreated');
+        if (!created || !configured.has(created.merchantId)) continue;
+        const merchant = derivedPooledMerchant(
+          deployment.deploymentId,
+          created.owner,
+        );
+        if (merchant.merchantId !== created.merchantId) continue;
+        if (
+          merchants.has(created.merchantId) &&
+          !dynamic.has(created.merchantId)
+        )
+          continue;
+        merchants.set(merchant.merchantId, merchant);
+        const vaults =
+          dynamic.get(merchant.merchantId) ?? new Map<number, Address>();
+        vaults.set(route.chainId, created.vault);
+        dynamic.set(merchant.merchantId, vaults);
+      }
     let acted = false;
-    for (const merchant of deployment.merchants) {
+    const dynamicBalances: {
+      merchantId: Hex;
+      route: PooledRoute;
+      vault: Address;
+      balance: Balance;
+    }[] = [];
+    for (const merchant of merchants.values()) {
+      const vaults = dynamic.get(merchant.merchantId);
       const m = { abi: M, address: coordinator.mandates, ...fixed };
       const revision = await this.coord.readContract({
         ...m,
         functionName: 'revision',
         args: [merchant.merchantId],
       });
-      const policy = latestLog(
-        journal.logs(coordinator.chainId, coordinator.mandates),
-        (l) => {
-          const e = event(l, M, 'PolicyUpdated');
-          return (
-            e?.merchantId === merchant.merchantId && e.revision === revision
-          );
-        },
-      );
+      const policy = latestLog(mandateLogs, (l) => {
+        const e = event(l, M, 'PolicyUpdated');
+        return e?.merchantId === merchant.merchantId && e.revision === revision;
+      });
       const endpoint = await this.acceptance
-        .read(merchant.merchantId)
+        .published(merchant.merchantId)
         .catch(() => null);
       const preference = endpoint?.document.treasury;
       const options =
@@ -780,8 +909,168 @@ export class PooledTreasury {
       for (const [i, source] of routes.entries()) {
         const rule = rules[i];
         if (!rule) continue;
-        const result =
-          endpoint && (!preference || options)
+        let reason: string | null = null;
+        if (vaults) {
+          const vault = vaults.get(source.chainId);
+          const block = tips.get(source.chainId)!;
+          if (
+            !vault ||
+            !same(rule.sourceVault, vault) ||
+            !(await this.canonicalVault(
+              source,
+              block.number,
+              merchant,
+              vault,
+            ).catch(() => false))
+          ) {
+            evaluations.push({
+              sourceChainId: source.chainId,
+              reason: 'unmatched_mandate',
+              observation: null,
+            });
+            continue;
+          }
+          const balance = await this.readBalance(
+            source,
+            vault,
+            block.number,
+            coordTip.number,
+            originLogs.get(source.chainId)!,
+            logs,
+            freshness,
+            merchant.merchantId,
+          );
+          balanceMap.set(source.chainId + ':' + vault.toLowerCase(), balance);
+          dynamicBalances.push({
+            merchantId: merchant.merchantId,
+            route: source,
+            vault,
+            balance,
+          });
+          const binding = await this.coord.readContract({
+            ...this.coordinator,
+            ...fixed,
+            functionName: 'merchantVaults',
+            args: [merchant.merchantId, BigInt(source.chainId)],
+          });
+          const destination = routes.find(
+            (target) =>
+              BigInt(target.chainId) === rule.destinationChainId &&
+              target.chainId !== source.chainId,
+          );
+          if (!options) reason = 'merchant_preferences_unavailable';
+          else if (rule.expiresAt <= freshness) reason = 'mandate_expired';
+          else if (
+            !options.destinationsInPreferenceOrder.includes(
+              Number(rule.destinationChainId),
+            ) ||
+            rule.poolId !== pool.poolId ||
+            !same(rule.operatorRecipient, deployment.operator)
+          )
+            reason = 'unmatched_mandate';
+          else if (
+            options.allowRetainLocally &&
+            options.destinationsInPreferenceOrder.includes(source.chainId)
+          )
+            reason = 'retained_locally';
+          else if (unavailable)
+            reason =
+              unavailable === 'pool_busy' || unavailable === 'epoch_gated'
+                ? 'enrollment_capacity'
+                : unavailable;
+          else if (
+            balance.cash < rule.accumulationThreshold ||
+            balance.free < rule.grossLot + rule.operatingFloor
+          )
+            reason = 'source_below_threshold_or_floor';
+          else if (binding !== zeroAddress && !same(binding, vault))
+            reason = 'unmatched_mandate';
+          else if (
+            !destination ||
+            lookup(destination.chainId, destination.poolVault).free <
+              rule.minimumNet + floors.get(destination.chainId)!
+          )
+            reason = 'enrollment_capacity';
+          else if (binding === zeroAddress || balance.state !== 'ready') {
+            reason =
+              binding === zeroAddress
+                ? 'enrollment_pending'
+                : 'source_observation_unavailable';
+            if (automate && !acted && actions.enroll) {
+              const id =
+                binding === zeroAddress
+                  ? [
+                      'enroll',
+                      source.chainId,
+                      vault,
+                      revision,
+                      freshness / localPricing.freshnessSeconds,
+                    ].join(':')
+                  : [
+                      'merchant-snapshot',
+                      source.chainId,
+                      vault,
+                      revision,
+                      freshness / localPricing.freshnessSeconds,
+                    ].join(':');
+              const cooldown = journal.get<string>(
+                'merchant_snapshot_at',
+                source.chainId + ':' + vault,
+              );
+              if (
+                binding === zeroAddress ||
+                cooldown === null ||
+                BigInt(cooldown) + localPricing.freshnessSeconds <= freshness
+              ) {
+                const enroll = actions.enroll;
+                const submitted = await this.recordAction(
+                  id,
+                  { chainId: source.chainId, vault },
+                  () =>
+                    binding === zeroAddress
+                      ? enroll(merchant.owner, source.chainId, vault, id)
+                      : actions.reconcile(source.chainId, vault, id),
+                );
+                if (submitted) {
+                  journal.set(
+                    'merchant_snapshot_at',
+                    source.chainId + ':' + vault,
+                    freshness,
+                  );
+                  acted = true;
+                }
+              }
+            }
+          }
+          if (testnet && !reason && destination) {
+            const stale = [source, destination].find(
+              ({ chainId, poolVault }) =>
+                lookup(chainId, poolVault).state !== 'ready',
+            );
+            if (stale) {
+              reason = 'pool_observation_unavailable';
+              if (automate && !acted) {
+                const { chainId, poolVault } = stale;
+                const id = [
+                  'pool-snapshot',
+                  chainId,
+                  poolVault,
+                  freshness / localPricing.freshnessSeconds,
+                ].join(':');
+                acted = Boolean(
+                  await this.recordAction(
+                    id,
+                    { chainId, vault: poolVault },
+                    () => actions.reconcile(chainId, poolVault, id),
+                  ),
+                );
+              }
+            }
+          }
+        }
+        const result = reason
+          ? { reason, observation: null }
+          : endpoint && (!preference || options)
             ? this.evaluate(
                 source,
                 rule,
@@ -829,27 +1118,33 @@ export class PooledTreasury {
         observation: policy ? position(policy) : null,
       });
     }
-    const merchantBalances = deployment.merchants.flatMap(({ merchantId }) =>
-      routes.map((route) => {
-        const { chainId, token } = route;
-        const vault = pooledMerchantVault(route, merchantId);
-        const balance = lookup(chainId, vault);
-        return {
-          merchantId,
-          chainId,
-          vault,
-          token,
-          cash: balance.cash,
-          free: balance.free,
-          reserved: balance.reserved,
-          observedCash: balance.observedCash,
-          reportedFree: balance.observed ? balance.reportedFree : null,
-          state: balance.state,
-          observation: balance.observed,
-          inventoryRead: at(chainId),
-        };
-      }),
-    );
+    const merchantBalances = [
+      ...deployment.merchants.flatMap(({ merchantId }) =>
+        routes.map((route) => {
+          const vault = pooledMerchantVault(route, merchantId);
+          return {
+            merchantId,
+            route,
+            vault,
+            balance: lookup(route.chainId, vault),
+          };
+        }),
+      ),
+      ...dynamicBalances,
+    ].map(({ merchantId, route: { chainId, token }, vault, balance }) => ({
+      merchantId,
+      chainId,
+      vault,
+      token,
+      cash: balance.cash,
+      free: balance.free,
+      reserved: balance.reserved,
+      observedCash: balance.observedCash,
+      reportedFree: balance.observed ? balance.reportedFree : null,
+      state: balance.state,
+      observation: balance.observed,
+      inventoryRead: at(chainId),
+    }));
     const positions = await Promise.all(
       deployment.providers.map(async (owner) => {
         const [shares, lockedShares] = await Promise.all([
@@ -925,16 +1220,19 @@ export class PooledTreasury {
     const destination = this.deployment.routes.find(
       (r) => BigInt(r.chainId) === rule.destinationChainId,
     );
-    const sourceBalance = get(
-      source.chainId,
-      pooledMerchantVault(source, merchant.merchantId),
+    const known = source.merchantVaults.find(
+      ({ merchantId }) => merchantId === merchant.merchantId,
     );
-    const observation = sourceBalance.observed;
+    const sourceBalance =
+      known && !same(known.vault, rule.sourceVault)
+        ? undefined
+        : get(source.chainId, rule.sourceVault);
+    const observation = sourceBalance?.observed ?? null;
     if (
+      !sourceBalance ||
       !destination ||
       rule.poolId !== this.deployment.pool.poolId ||
-      !same(rule.operatorRecipient, this.deployment.operator) ||
-      !same(rule.sourceVault, pooledMerchantVault(source, merchant.merchantId))
+      !same(rule.operatorRecipient, this.deployment.operator)
     )
       return { reason: 'unmatched_mandate', observation };
     if (rule.expiresAt <= now)

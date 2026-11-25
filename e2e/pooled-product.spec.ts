@@ -1,8 +1,253 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import { withPooledBrowser } from '../packages/contracts/test-support/pooled-browser-process.js';
+import {
+  derivedPooledMerchant,
+  pooledAbis,
+} from '../packages/shared/src/v02/index.js';
 import { installPooledWallet } from './pooled-wallet.js';
 
 test.use({ actionTimeout: 10_000, navigationTimeout: 20_000 });
+
+async function continueToWallet(page: Page) {
+  const review = page.getByRole('dialog', { name: 'Review transaction' });
+  await expect(
+    review.getByText('Estimated gas', { exact: true }),
+  ).toBeVisible();
+  await expect(review.getByText(/^[0-9,.]+ gas$/)).toBeVisible();
+  await review.getByRole('button', { name: 'Continue to wallet' }).click();
+}
+
+test('wallets outside the manifest can take payments, supply liquidity and enable a Sweep', async ({
+  page,
+  request,
+}, info) => {
+  test.setTimeout(120_000);
+  await withPooledBrowser(async (fixture) => {
+    const { deployment, appUrl, urls } = fixture;
+    const [source, destination] = deployment.routes;
+    const base = fixture.chainAt(source!.chainId);
+    const lasna = fixture.chainAt(deployment.coordinator.chainId).reader;
+    const coordinator = {
+      abi: pooledAbis.PooledCoordinator,
+      address: deployment.coordinator.address,
+    } as const;
+    const wallets = await base.writer.request({ method: 'eth_accounts' });
+    const owner = wallets[6]!;
+    const lp = wallets[7]!;
+    expect(
+      deployment.merchants.map((merchant) => merchant.owner.toLowerCase()),
+    ).not.toContain(owner.toLowerCase());
+    expect(
+      deployment.providers.map((provider) => provider.toLowerCase()),
+    ).not.toContain(lp.toLowerCase());
+    const merchant = derivedPooledMerchant(deployment.deploymentId, owner);
+    const walletTransactions = await installPooledWallet(page, urls, owner);
+    const visit = (path: string) => page.goto(new URL(path, appUrl).href);
+    const txStatus = (label: string) =>
+      page.getByRole('status').filter({ hasText: label });
+    await visit('/treasury');
+    await page.getByRole('button', { name: 'Connect wallet' }).first().click();
+    await expect(
+      page.getByRole('button', { name: 'Edit payment chains' }),
+    ).toBeDisabled();
+    await page
+      .getByRole('button', { name: 'Switch to Base', exact: true })
+      .click();
+    await page.getByRole('button', { name: 'Open Base vault' }).click();
+    const review = page.getByRole('dialog', { name: 'Review transaction' });
+    await expect(
+      review.getByText('Create a canonical USDC vault owned by this wallet.'),
+    ).toBeVisible();
+    await expect(review.getByText(owner, { exact: true })).toBeVisible();
+    expect(walletTransactions).toHaveLength(0);
+    await continueToWallet(page);
+    await expect(txStatus('Merchant vault creation')).toContainText(
+      'Transaction confirmed on this chain.',
+    );
+    const vault = await base.reader.readContract({
+      abi: pooledAbis.PooledRouter,
+      address: source!.router,
+      functionName: 'merchantVault',
+      args: [merchant.merchantId],
+    });
+    expect(vault).not.toMatch(/^0x0+$/);
+    const enrollment = () =>
+      lasna.readContract({
+        ...coordinator,
+        functionName: 'merchantVaults',
+        args: [merchant.merchantId, BigInt(source!.chainId)],
+      });
+    expect(await enrollment()).toMatch(/^0x0+$/);
+    await page.getByRole('button', { name: 'Edit payment chains' }).click();
+    await page.getByRole('checkbox', { name: 'Base', exact: true }).check();
+    await expect(
+      page.getByRole('checkbox', { name: 'Unichain', exact: true }),
+    ).toBeDisabled();
+    await page.getByRole('button', { name: 'Review acceptance' }).click();
+    await page.getByRole('button', { name: 'Save acceptance' }).click();
+    const report = page.getByRole('link', { name: 'Open x402 report' });
+    await expect(report).toBeVisible();
+    const reportUrl = new URL((await report.getAttribute('href'))!, appUrl);
+    const challenge = await request.get(reportUrl.href);
+    expect(challenge.status()).toBe(402);
+    expect(challenge.headers()['payment-required']).toBeTruthy();
+    const paid = await fixture.buyReport(merchant.merchantId);
+    const payment = JSON.parse(
+      paid.split('\n').find((line) => line.startsWith('{"success"'))!,
+    ) as { success: boolean; transaction: `0x${string}`; network: string };
+    expect(payment.success).toBe(true);
+    expect(payment.network).toBe(`eip155:${source!.chainId}`);
+    expect(
+      (await base.reader.getTransactionReceipt({ hash: payment.transaction }))
+        .status,
+    ).toBe('success');
+    expect(await enrollment()).toMatch(/^0x0+$/);
+    await expect(
+      page.getByRole('definition').filter({ hasText: '0.01 USDC' }),
+    ).toBeVisible();
+    await page.getByRole('button', { name: 'Withdraw free USDC' }).click();
+    await page.getByLabel('Withdrawal amount (USDC)').fill('0.000001');
+    await page.getByRole('button', { name: 'Review vault withdrawal' }).click();
+    await continueToWallet(page);
+    await expect(txStatus('Merchant vault withdrawal')).toContainText(
+      'Transaction confirmed on this chain.',
+    );
+    expect(await enrollment()).toMatch(/^0x0+$/);
+
+    expect((await fixture.addBaseReceipts(lp, 10_000_000n)).status).toBe(
+      'success',
+    );
+    await page.evaluate((next) => window.pooledTestWallet.useAccount(next), lp);
+    await visit('/pools/' + deployment.pool.poolId);
+    await page.getByRole('button', { name: 'Provide liquidity' }).click();
+    await page.getByLabel('Deposit amount (USDC)').fill('10');
+    await page.getByRole('button', { name: 'Review deposit' }).click();
+    await page.getByRole('button', { name: 'Approve USDC' }).click();
+    await continueToWallet(page);
+    await expect(txStatus('USDC approval')).toContainText(
+      'Transaction confirmed on this chain.',
+    );
+    await page.getByRole('button', { name: 'Confirm deposit' }).click();
+    await continueToWallet(page);
+    await expect(txStatus('Liquidity deposit')).toContainText(
+      'Transaction confirmed on this chain.',
+    );
+    await visit('/liquidity');
+    await expect(page.getByText('Queued', { exact: true })).toBeVisible();
+    await expect(
+      page.getByText(/Pending share pricing · minimum 10 shares/),
+    ).toBeVisible();
+    await fixture.advanceEpoch();
+    await expect(page.getByText('10 shares credited')).toBeVisible();
+    expect(
+      await lasna.readContract({
+        abi: pooledAbis.PoolShareRegister,
+        address: deployment.pool.shareRegister,
+        functionName: 'shares',
+        args: [lp],
+      }),
+    ).toBe(10_000_000n);
+
+    await page.evaluate(
+      (next) => window.pooledTestWallet.useAccount(next),
+      owner,
+    );
+    await visit('/treasury');
+    await page.getByRole('button', { name: 'Configure rebalancing' }).click();
+    await page.getByLabel('Trigger amount (USDC)').fill('0.009999');
+    await page.getByLabel('Lot amount (USDC)').fill('0.005');
+    await page.getByLabel('Maximum fee (USDC)').fill('0.001');
+    await page.getByRole('button', { name: 'Review policy' }).click();
+    await page.getByRole('button', { name: 'Switch to Lasna' }).click();
+    await page.getByRole('button', { name: 'Save policy' }).click();
+    await continueToWallet(page);
+    expect((await fixture.setDestinationCallbackDebt(1n)).status).toBe(
+      'success',
+    );
+    await page
+      .getByRole('button', { name: 'Publish policy preferences' })
+      .click();
+    await expect(
+      page.getByText('A coordinator or callback reserve needs native funding.'),
+    ).toBeVisible();
+    expect(await enrollment()).toMatch(/^0x0+$/);
+    expect((await fixture.setDestinationCallbackDebt(0n)).status).toBe(
+      'success',
+    );
+    await expect
+      .poll(
+        async () =>
+          (await fixture.treasury()).intents.find(
+            ({ terms }) => terms.merchantId === merchant.merchantId,
+          )?.status,
+        { timeout: 35_000 },
+      )
+      .toBe('COMPLETED');
+    expect(await enrollment()).toBe(vault);
+    const intent = (await fixture.treasury()).intents.find(
+      ({ terms }) => terms.merchantId === merchant.merchantId,
+    )!;
+    expect(intent.decision).toBe('COMMIT');
+    const settlementReceipts = [];
+    for (const route of [source!, destination!]) {
+      const { reader } = fixture.chainAt(route.chainId);
+      const logs = await reader.getContractEvents({
+        abi: pooledAbis.PooledRouter,
+        address: route.router,
+        eventName: 'Evidence',
+        fromBlock: BigInt(route.startBlock),
+        toBlock: 'latest',
+        strict: true,
+      });
+      const leg = logs.findLast(
+        ({ args }) => args.subject === intent.matchId && args.kind === 1,
+      );
+      expect(leg).toBeDefined();
+      const receipt = await reader.getTransactionReceipt({
+        hash: leg!.transactionHash,
+      });
+      expect(receipt.status).toBe('success');
+      settlementReceipts.push({
+        chainId: route.chainId,
+        matchId: intent.matchId,
+        transactionHash: receipt.transactionHash,
+        blockNumber: receipt.blockNumber.toString(),
+        blockHash: receipt.blockHash,
+      });
+      const state = await reader.readContract({
+        abi: pooledAbis.PooledRouter,
+        address: route.router,
+        functionName: 'legs',
+        args: [intent.matchId],
+      });
+      expect(state[3]).toBe(5);
+    }
+    await visit('/treasury/intents/' + intent.matchId);
+    await expect(
+      page.getByRole('heading', { name: 'Origin chain receipts' }),
+    ).toBeVisible();
+    await expect(
+      page.getByText('Origin receipt', { exact: false }),
+    ).toHaveCount(2);
+    await info.attach('permissionless-onboarding-proof', {
+      contentType: 'application/json',
+      body: JSON.stringify(
+        {
+          deploymentId: deployment.deploymentId,
+          merchant,
+          vault,
+          lp,
+          payment,
+          walletTransactions,
+          decision: intent.decision,
+          settlementReceipts,
+        },
+        null,
+        2,
+      ),
+    });
+  });
+});
 
 async function capture(page: Page, info: TestInfo, surface: string) {
   for (const [size, width, height] of [
@@ -77,11 +322,13 @@ test('pooled product journeys use wallet transactions and restored protocol stat
     await page.getByRole('button', { name: 'Switch to Base' }).click();
     await page.evaluate(() => window.pooledTestWallet.declineNextSignature());
     await page.getByRole('button', { name: 'Approve USDC' }).click();
+    await continueToWallet(page);
     await expect(page.getByText(/Wallet request declined/)).toBeVisible();
     await expect(
       page.getByRole('button', { name: 'Approve USDC' }),
     ).toBeEnabled();
     await page.getByRole('button', { name: 'Approve USDC' }).click();
+    await continueToWallet(page);
     await expect(
       page.getByRole('status').filter({ hasText: 'USDC approval' }),
     ).toContainText('Transaction confirmed on this chain.');
@@ -98,6 +345,7 @@ test('pooled product journeys use wallet transactions and restored protocol stat
       else await route.continue();
     });
     await page.getByRole('button', { name: 'Confirm deposit' }).click();
+    await continueToWallet(page);
     await expect(
       page.getByRole('status').filter({ hasText: 'Liquidity deposit' }),
     ).toContainText('awaiting receipt');
@@ -192,6 +440,7 @@ test('pooled product journeys use wallet transactions and restored protocol stat
     await page.getByLabel('Rebalancing mode').selectOption('strict');
     await page.getByRole('button', { name: 'Review policy' }).click();
     await page.getByRole('button', { name: 'Save policy' }).click();
+    await continueToWallet(page);
     await page
       .getByRole('button', { name: 'Publish policy preferences' })
       .click();
@@ -224,7 +473,9 @@ test('pooled product journeys use wallet transactions and restored protocol stat
     await page.getByRole('button', { name: 'Review deposit' }).click();
     await page.getByRole('button', { name: 'Switch to Base' }).click();
     await page.getByRole('button', { name: 'Approve USDC' }).click();
+    await continueToWallet(page);
     await page.getByRole('button', { name: 'Confirm deposit' }).click();
+    await continueToWallet(page);
     await expect(
       page.getByRole('status').filter({ hasText: 'Liquidity deposit' }),
     ).toContainText('Transaction confirmed on this chain.', {
@@ -342,6 +593,7 @@ test('pooled product journeys use wallet transactions and restored protocol stat
     ).toBeVisible();
     await fixture.blockDestinationTransfers(false);
     await page.getByRole('button', { name: 'Retry bound payout' }).click();
+    await continueToWallet(page);
     await expect
       .poll(async () => (await fixture.treasury()).intents[0]?.status, {
         timeout: 25_000,

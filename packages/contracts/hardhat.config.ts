@@ -30,6 +30,12 @@ export default defineConfig({
   tasks: [
     task('setup-testnet', 'Check or prepare testnet wallets and funding')
       .addOption({
+        name: 'profile',
+        type: ArgumentType.STRING,
+        description: 'Testnet funding profile (v0.1 or v0.2)',
+        defaultValue: 'v0.1',
+      })
+      .addOption({
         name: 'funder',
         type: ArgumentType.STRING,
         defaultValue: 'firstDev',
@@ -53,9 +59,21 @@ export default defineConfig({
       'Preflight or deploy a versioned Reactive402 testnet release',
     )
       .addOption({
+        name: 'profile',
+        type: ArgumentType.STRING,
+        description: 'Testnet deployment profile (v0.1 or v0.2)',
+        defaultValue: 'v0.1',
+      })
+      .addOption({
         name: 'release',
         type: ArgumentType.STRING,
         defaultValue: '',
+      })
+      .addOption({
+        name: 'step',
+        type: ArgumentType.STRING,
+        description: 'Individual v0.2 deployment step',
+        defaultValue: 'coordinator',
       })
       .addFlag({
         name: 'broadcast',

@@ -3,7 +3,7 @@ import type {
   PooledDeployment,
   PooledIntentView,
 } from '@reactive402/shared/pooled';
-import { requireRegistry, requireRoute } from './local.js';
+import { pooledLogs, requireRegistry, requireRoute } from './local.js';
 
 export async function coordinatorOperator(
   d: PooledDeployment,
@@ -76,13 +76,21 @@ export async function originLegs(
         blockNumber: block.number,
       });
       const event = getAbiItem({ abi: router.abi, name: 'Evidence' });
-      const evidence = await rpc.getLogs({
-        address: router.address,
-        event,
-        fromBlock: BigInt(route.startBlock),
-        toBlock: block.number,
-        strict: true,
-      });
+      const evidence = await pooledLogs(
+        d,
+        chainId,
+        'router-evidence',
+        BigInt(route.startBlock),
+        (fromBlock, toBlock) =>
+          rpc.getLogs({
+            address: router.address,
+            event,
+            fromBlock,
+            toBlock,
+            strict: true,
+          }),
+        block,
+      );
       const latest = evidence
         .reverse()
         .find(

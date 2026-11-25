@@ -9,6 +9,7 @@ import {
   ExitClaim,
   Barrier,
   Allocation,
+  DEPOSITS_PER_EPOCH,
   Unauthorized,
   InvalidState,
   InvalidTerms,
@@ -38,8 +39,6 @@ contract PoolVault is ReentrancyGuard {
   uint256 public epoch;
   uint256 public appliedEpoch;
   uint256 public depositNonce;
-  uint256 public makerCount;
-  mapping(address => bool) public makers;
   enum DepositState {
     NONE,
     QUEUED,
@@ -49,7 +48,13 @@ contract PoolVault is ReentrancyGuard {
   }
   mapping(bytes32 => DepositState) public depositState;
   mapping(bytes32 => Deposit) public deposits;
-  bytes32[] private queue;
+  struct QueueLink {
+    bytes32 previous;
+    bytes32 next;
+  }
+  mapping(bytes32 => QueueLink) private queue;
+  bytes32 private firstDeposit;
+  bytes32 private lastDeposit;
   mapping(bytes32 => ExitClaim) public claims;
   mapping(bytes32 => ExitClaim) public fees;
   Barrier private sealedBarrier;
@@ -75,13 +80,6 @@ contract PoolVault is ReentrancyGuard {
     if (msg.sender != router) revert Unauthorized();
     _;
   }
-  function admitMaker(address maker) external {
-    if (msg.sender != IVaultRegistry(router).operator()) revert Unauthorized();
-    if (maker == address(0) || makers[maker] || makerCount >= 16)
-      revert LimitExceeded();
-    makers[maker] = true;
-    ++makerCount;
-  }
   function cash() public view returns (uint256) {
     return token.balanceOf(address(this));
   }
@@ -103,8 +101,7 @@ contract PoolVault is ReentrancyGuard {
     uint256 amount,
     uint256 minimum
   ) external nonReentrant returns (bytes32 id) {
-    if (!makers[msg.sender]) revert Unauthorized();
-    if (amount == 0 || queue.length >= 16) revert LimitExceeded();
+    if (amount == 0) revert LimitExceeded();
     uint256 seq = ++depositNonce;
     id = keccak256(
       abi.encode(
@@ -123,7 +120,7 @@ contract PoolVault is ReentrancyGuard {
     // Each chain's local receipt order is strict. The register breaks same-time cross-chain ties.
     deposits[id] = Deposit(id, msg.sender, amount, minimum, block.timestamp);
     depositState[id] = DepositState.QUEUED;
-    queue.push(id);
+    _append(id);
     emit DepositQueued(id, msg.sender, amount, minimum, seq);
   }
   function returnDeposit(bytes32 id) external nonReentrant {
@@ -209,8 +206,9 @@ contract PoolVault is ReentrancyGuard {
     b.fees = operatorFeesPayable;
     b.poolFeesEarned = poolFeesEarned;
     b.deficit = b.cash < accountedCash;
-    for (uint256 i; i < queue.length; ++i) {
-      bytes32 id = queue[i];
+    for (uint256 i; i < DEPOSITS_PER_EPOCH && firstDeposit != 0; ++i) {
+      bytes32 id = firstDeposit;
+      _remove(id);
       depositState[id] = DepositState.SEALED;
       b.deposits.push(deposits[id]);
       emit DepositSealed(id, next);
@@ -232,25 +230,30 @@ contract PoolVault is ReentrancyGuard {
       if (depositState[id] != DepositState.SEALED) revert InvalidState();
       depositState[id] = DepositState.ADMITTED;
       pendingDeposits -= deposits[id].amount;
-      _remove(id);
     }
-    for (uint256 i; i < queue.length; ++i) {
-      bytes32 id = queue[i];
+    for (uint256 i; i < sealedBarrier.deposits.length; ++i) {
+      bytes32 id = sealedBarrier.deposits[i].id;
       if (depositState[id] == DepositState.SEALED) {
         depositState[id] = DepositState.QUEUED;
+        _append(id);
         emit DepositUnsealed(id, epoch);
       }
     }
     appliedEpoch = epoch;
   }
+  function _append(bytes32 id) private {
+    if (lastDeposit == 0) firstDeposit = id;
+    else queue[lastDeposit].next = id;
+    queue[id].previous = lastDeposit;
+    lastDeposit = id;
+  }
   function _remove(bytes32 id) private {
-    for (uint256 i; i < queue.length; ++i)
-      if (queue[i] == id) {
-        for (uint256 j = i + 1; j < queue.length; ++j) queue[j - 1] = queue[j];
-        queue.pop();
-        return;
-      }
-    revert InvalidState();
+    QueueLink memory link = queue[id];
+    if (link.previous == 0) firstDeposit = link.next;
+    else queue[link.previous].next = link.next;
+    if (link.next == 0) lastDeposit = link.previous;
+    else queue[link.next].previous = link.previous;
+    delete queue[id];
   }
   function _pay(address who, uint256 amount) private {
     accountedCash -= amount;

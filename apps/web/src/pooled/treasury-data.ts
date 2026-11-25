@@ -1,5 +1,6 @@
 import {
   authorizeMerchantEndpoint,
+  derivedPooledMerchant,
   merchantEndpointMessage,
   pooledMerchantVault,
   type MerchantEndpoint,
@@ -10,7 +11,7 @@ import {
   type SignedMerchantEndpoint,
 } from '@reactive402/shared/pooled';
 import { parseUsdc } from '@reactive402/shared';
-import { isAddressEqual, parseAbi, type Address } from 'viem';
+import { isAddressEqual, parseAbi, zeroAddress, type Address } from 'viem';
 import {
   chainName,
   get,
@@ -18,6 +19,7 @@ import {
   M,
   requireRegistry,
   requireRoute,
+  requireRouter,
   usd,
   type LocalWallet,
 } from './local.js';
@@ -36,7 +38,7 @@ export type AcceptanceView = {
 };
 
 export async function endpoint(merchant: PooledMerchant) {
-  return get<SignedMerchantEndpoint>(
+  return get<SignedMerchantEndpoint | null>(
     `/merchants/${merchant.merchantId}/endpoint`,
   ).catch((error: unknown) => {
     if (isNotFound(error)) return null;
@@ -46,29 +48,56 @@ export async function endpoint(merchant: PooledMerchant) {
 export const mandates = (d: PooledDeployment) =>
   ({ abi: M, address: d.coordinator.mandates }) as const;
 
+export function registeredMerchant(d: PooledDeployment, account: Address) {
+  return (
+    d.merchants.find(({ owner }) => isAddressEqual(owner, account)) ??
+    derivedPooledMerchant(d.deploymentId, account)
+  );
+}
+
+export function manifestMerchant(
+  d: PooledDeployment,
+  merchant: PooledMerchant,
+) {
+  return d.merchants.some(
+    ({ merchantId }) => merchantId === merchant.merchantId,
+  );
+}
+
 export async function requireMerchant(
   d: PooledDeployment,
   merchant: PooledMerchant,
   account: Address,
 ) {
   const { coord, registry } = await requireRegistry(d);
-  const [binding, mandate] = await Promise.all([
-    coord.readContract({
-      ...registry,
-      functionName: 'merchants',
-      args: [merchant.merchantId],
-    }),
-    coord.readContract({ ...registry, functionName: 'mandates' }),
-  ]);
+  const mandate = await coord.readContract({
+    ...registry,
+    functionName: 'mandates',
+  });
   if (
-    binding[0] !== merchant.participantId ||
-    !isAddressEqual(binding[1], account) ||
     !isAddressEqual(merchant.owner, account) ||
     !isAddressEqual(mandate, d.coordinator.mandates)
   )
-    throw new Error(
-      'The active wallet is outside this merchant’s live registry binding.',
-    );
+    throw new Error('The merchant wallet or mandate registry changed.');
+  if (manifestMerchant(d, merchant)) {
+    const binding = await coord.readContract({
+      ...registry,
+      functionName: 'merchants',
+      args: [merchant.merchantId],
+    });
+    if (
+      binding[0] !== merchant.participantId ||
+      !isAddressEqual(binding[1], account)
+    )
+      throw new Error(
+        'The active wallet is outside this merchant’s registry binding.',
+      );
+  } else if (
+    merchant.merchantId !==
+    derivedPooledMerchant(d.deploymentId, account).merchantId
+  ) {
+    throw new Error('The merchant identity belongs to a different wallet.');
+  }
   return { coord, registry };
 }
 
@@ -77,8 +106,97 @@ const vaultAbi = parseAbi([
   'function token() view returns (address)',
   'function router() view returns (address)',
   'function freeBalance() view returns (uint256)',
+  'function reserved() view returns (uint256)',
   'function withdraw(address recipient, uint256 amount)',
 ]);
+
+export async function readMerchantVault(
+  d: PooledDeployment,
+  merchant: PooledMerchant,
+  account: Address,
+  chainId: number,
+) {
+  if (!isAddressEqual(merchant.owner, account))
+    throw new Error('The merchant identity belongs to a different wallet.');
+  const { rpc, route, router } = await requireRouter(d, chainId);
+  const block = await rpc.getBlock();
+  const address = await rpc.readContract({
+    ...router,
+    blockNumber: block.number,
+    functionName: 'merchantVault',
+    args: [merchant.merchantId],
+  });
+  if (isAddressEqual(address, zeroAddress)) return null;
+  const legacy = manifestMerchant(d, merchant);
+  if (
+    legacy &&
+    !isAddressEqual(address, pooledMerchantVault(route, merchant.merchantId))
+  )
+    throw new Error('The merchant’s vault binding changed.');
+  const vault = { abi: vaultAbi, address } as const;
+  const fixed = { ...vault, blockNumber: block.number };
+  const [
+    owner,
+    token,
+    boundRouter,
+    participant,
+    canonical,
+    admitted,
+    free,
+    reserved,
+  ] = await Promise.all([
+    rpc.readContract({ ...fixed, functionName: 'owner' }),
+    rpc.readContract({ ...fixed, functionName: 'token' }),
+    rpc.readContract({ ...fixed, functionName: 'router' }),
+    rpc.readContract({
+      ...router,
+      blockNumber: block.number,
+      functionName: 'vaultParticipant',
+      args: [address],
+    }),
+    legacy
+      ? merchant.merchantId
+      : rpc.readContract({
+          ...router,
+          blockNumber: block.number,
+          functionName: 'canonicalMerchant',
+          args: [address],
+        }),
+    rpc.readContract({
+      ...router,
+      blockNumber: block.number,
+      functionName: 'admittedVault',
+      args: [address],
+    }),
+    rpc.readContract({ ...fixed, functionName: 'freeBalance' }),
+    rpc.readContract({ ...fixed, functionName: 'reserved' }),
+  ]);
+  if (
+    !isAddressEqual(owner, account) ||
+    !isAddressEqual(token, route.token) ||
+    !isAddressEqual(boundRouter, route.router) ||
+    participant !== merchant.participantId ||
+    canonical !== merchant.merchantId ||
+    !admitted
+  )
+    throw new Error(
+      'The merchant’s vault binding changed. Reload this deployment.',
+    );
+  return {
+    rpc,
+    vault,
+    free,
+    reserved,
+    observation: {
+      chainId,
+      blockNumber: block.number.toString(),
+      timestamp: block.timestamp.toString(),
+      blockHash: block.hash,
+      txHash: null,
+      logIndex: null,
+    },
+  };
+}
 
 export async function requireMerchantVault(
   d: PooledDeployment,
@@ -86,41 +204,9 @@ export async function requireMerchantVault(
   account: Address,
   chainId: number,
 ) {
-  const [{ coord, registry }, { rpc, route, router }] = await Promise.all([
-    requireMerchant(d, merchant, account),
-    requireRoute(d, chainId),
-  ]);
-  const vault = {
-    abi: vaultAbi,
-    address: pooledMerchantVault(route, merchant.merchantId),
-  } as const;
-  const [owner, token, boundRouter, coordVault, routerVault] =
-    await Promise.all([
-      rpc.readContract({ ...vault, functionName: 'owner' }),
-      rpc.readContract({ ...vault, functionName: 'token' }),
-      rpc.readContract({ ...vault, functionName: 'router' }),
-      coord.readContract({
-        ...registry,
-        functionName: 'merchantVaults',
-        args: [merchant.merchantId, BigInt(chainId)],
-      }),
-      rpc.readContract({
-        ...router,
-        functionName: 'merchantVault',
-        args: [merchant.merchantId],
-      }),
-    ]);
-  if (
-    !isAddressEqual(owner, account) ||
-    !isAddressEqual(token, route.token) ||
-    !isAddressEqual(boundRouter, route.router) ||
-    !isAddressEqual(coordVault, vault.address) ||
-    !isAddressEqual(routerVault, vault.address)
-  )
-    throw new Error(
-      'The merchant’s vault binding changed. Reload this deployment.',
-    );
-  return { rpc, vault };
+  const binding = await readMerchantVault(d, merchant, account, chainId);
+  if (!binding) throw new Error(`Open a vault on ${chainName(chainId)} first.`);
+  return binding;
 }
 
 export async function publishEndpoint(
@@ -132,16 +218,19 @@ export async function publishEndpoint(
   update: Pick<MerchantEndpoint, 'acceptedChainIds'> &
     Partial<Pick<MerchantEndpoint, 'treasury'>>,
   requireCurrentPolicy: boolean,
+  signingChain: number,
 ) {
-  const { coord } = await requireMerchant(d, merchant, account);
-  const [current, block, activePolicy] = await Promise.all([
+  const [current, activePolicy] = await Promise.all([
     endpoint(merchant),
-    coord.getBlock(),
-    coord.readContract({
-      ...mandates(d),
-      functionName: 'revision',
-      args: [merchant.merchantId],
-    }),
+    requireCurrentPolicy
+      ? requireMerchant(d, merchant, account).then(({ coord }) =>
+          coord.readContract({
+            ...mandates(d),
+            functionName: 'revision',
+            args: [merchant.merchantId],
+          }),
+        )
+      : undefined,
     ...update.acceptedChainIds.map((chainId) =>
       requireMerchantVault(d, merchant, account, chainId),
     ),
@@ -153,27 +242,27 @@ export async function publishEndpoint(
   if (
     requireCurrentPolicy &&
     update.treasury &&
-    update.treasury.policyRevision !== activePolicy.toString()
+    update.treasury.policyRevision !== activePolicy?.toString()
   )
     throw new Error(
       'The live treasury policy changed. Review its latest revision before signing.',
     );
-  const wall = BigInt(Math.floor(Date.now() / 1000));
-  const now = block.timestamp > wall ? block.timestamp : wall;
+  const now = BigInt(Math.floor(Date.now() / 1000));
   const document: MerchantEndpoint = {
     deploymentId: d.deploymentId,
     merchantId: merchant.merchantId,
+    ...(!manifestMerchant(d, merchant) ? { owner: merchant.owner } : {}),
     endpointId: 'report',
     revision: (BigInt(expected) + 1n).toString(),
     issuedAt: now.toString(),
     expiresAt: (now + 86_400n).toString(),
     ...update,
   };
-  const signer = await wallet.signer(d.coordinator.chainId, account);
+  const signer = await wallet.signer(signingChain, account);
   const signature = await signer.signMessage({
     message: merchantEndpointMessage(document),
   });
-  await wallet.signer(d.coordinator.chainId, account);
+  await wallet.signer(signingChain, account);
   await authorizeMerchantEndpoint(d, merchant, { document, signature }, now);
   await get<SignedMerchantEndpoint>(
     `/merchants/${merchant.merchantId}/endpoint`,
@@ -195,7 +284,7 @@ export type PolicyDraft = PolicyRouteDraft & {
   destination: number;
   retain: boolean;
 };
-export function mandateRule(
+export async function mandateRule(
   d: PooledDeployment,
   merchant: PooledMerchant,
   draft: PolicyRouteDraft & Pick<PolicyDraft, 'source' | 'destination'>,
@@ -218,12 +307,16 @@ export function mandateRule(
     );
   if (!/^([1-9]|[1-6][0-9]|7[0-2])$/.test(draft.hours))
     throw new Error('Enter a validity between 1 and 72 hours.');
+  const [sourceBinding, destinationBinding] = await Promise.all([
+    requireMerchantVault(d, merchant, merchant.owner, source.chainId),
+    readMerchantVault(d, merchant, merchant.owner, dest.chainId),
+  ]);
   return {
     poolId: d.pool.poolId,
     sourceChainId: BigInt(source.chainId),
-    sourceVault: pooledMerchantVault(source, merchant.merchantId),
+    sourceVault: sourceBinding.vault.address,
     destinationChainId: BigInt(dest.chainId),
-    destinationRecipient: pooledMerchantVault(dest, merchant.merchantId),
+    destinationRecipient: destinationBinding?.vault.address ?? merchant.owner,
     operatorRecipient: d.operator,
     accumulationThreshold,
     operatingFloor: parseUsdc(draft.floor),
@@ -233,7 +326,7 @@ export function mandateRule(
     expiresAt: timestamp + BigInt(draft.hours) * 3600n,
   };
 }
-export type MandateRule = ReturnType<typeof mandateRule>;
+export type MandateRule = Awaited<ReturnType<typeof mandateRule>>;
 export type PolicyTerms = {
   explanation: string;
   net?: bigint;
@@ -339,6 +432,9 @@ export function blockedReason(reason: string) {
       'Receipt balance is below the trigger or would breach the source floor.',
     source_observation_unavailable:
       'Waiting for a fresh merchant vault observation.',
+    enrollment_pending:
+      'Waiting for the worker to confirm and enroll this vault.',
+    enrollment_capacity: 'Waiting for an automation capacity slot.',
     merchant_preferences_unavailable:
       'Publish payment and treasury preferences for the current policy revision.',
     destination_not_authorized:

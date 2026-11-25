@@ -8,7 +8,6 @@ import {
 } from 'lucide-react';
 import { formatUsdc } from '@reactive402/shared';
 import {
-  pooledMerchantVault,
   type PooledMerchant,
   type PooledPolicyView,
   type PooledSourceRuleView,
@@ -22,24 +21,28 @@ import {
   type Hex,
 } from 'viem';
 import {
+  api,
   chainName,
   fresh,
   get,
-  requireFresh,
   usd,
   useAction,
   useRead,
   when,
 } from './local.js';
 import { Corrective } from './Corrective.js';
+import { MerchantVaults, type MerchantVaultView } from './MerchantVaults.js';
 import type { PoolContext } from './PoolPages.js';
 import {
   blockedReason,
   endpoint,
+  manifestMerchant,
   mandateRule,
   mandates,
   previewPolicy,
   publishEndpoint,
+  readMerchantVault,
+  registeredMerchant,
   requireMerchant,
   requireMerchantVault,
   type AcceptanceView,
@@ -63,19 +66,26 @@ import {
   SignButton,
 } from './ui.js';
 
-export function Treasury(context: PoolContext) {
+export function Treasury(context: PoolContext & { correctiveView?: boolean }) {
   const { deployment: d, wallet } = context;
-  if (
+  const correctiveWallet =
     wallet.account &&
-    isAddressEqual(wallet.account, d.correctiveParticipant.owner)
-  )
+    isAddressEqual(wallet.account, d.correctiveParticipant.owner);
+  if (context.correctiveView && correctiveWallet)
     return <Corrective {...context} />;
-  const merchant = d.merchants.find(
-    ({ owner }) => wallet.account && isAddressEqual(owner, wallet.account),
-  );
   return (
     <>
-      <PageHead eyebrow="Participant workspace" title="Merchant treasury">
+      <PageHead
+        eyebrow="Participant workspace"
+        title="Merchant treasury"
+        action={
+          correctiveWallet ? (
+            <a href="/treasury/corrective">
+              Corrective liquidity <ArrowRight size={16} />
+            </a>
+          ) : undefined
+        }
+      >
         Track your vaults, accept x402 payments and direct eligible receipts
         across chains.
       </PageHead>
@@ -89,28 +99,43 @@ export function Treasury(context: PoolContext) {
             Connect wallet
           </button>
         </Panel>
-      ) : merchant ? (
-        <Merchant {...context} merchant={merchant} />
       ) : (
-        <Panel title="Merchant registration required">
-          <p>
-            This wallet has no merchant vault binding in the selected local
-            deployment. A registered merchant can configure x402 acceptance
-            here.
-          </p>
-          <a className="p02-button p02-secondary" href="/pools">
-            Browse pools <ArrowRight size={17} />
-          </a>
-        </Panel>
+        <Merchant
+          {...context}
+          merchant={registeredMerchant(d, wallet.account)}
+        />
       )}
     </>
   );
 }
 
 function Merchant(context: PoolContext & { merchant: PooledMerchant }) {
-  const { deployment: d, wallet, view, viewError, merchant } = context;
+  const { deployment: d, wallet, view, merchant } = context;
   const record = useRead(`${d.deploymentId}:${merchant.merchantId}`, () =>
     endpoint(merchant),
+  );
+  const vaults = useRead(
+    `${d.deploymentId}:${merchant.merchantId}:vaults`,
+    () =>
+      Promise.all(
+        d.routes.map(async ({ chainId }): Promise<MerchantVaultView> => {
+          try {
+            const binding = await readMerchantVault(
+              d,
+              merchant,
+              wallet.account!,
+              chainId,
+            );
+            return { chainId, binding };
+          } catch {
+            return {
+              chainId,
+              error:
+                'The canonical vault could not be verified. Retry the chain read.',
+            };
+          }
+        }),
+      ),
   );
   const options = useRead(
     record.value
@@ -131,10 +156,9 @@ function Merchant(context: PoolContext & { merchant: PooledMerchant }) {
     .filter((i) => i.terms.merchantId === merchant.merchantId)
     .reverse();
   const items = d.routes.map((route) => {
-    const b = view?.merchantBalances.find(
-      (v) =>
-        v.merchantId === merchant.merchantId && v.chainId === route.chainId,
-    );
+    const binding = vaults.value?.find(
+      ({ chainId }) => chainId === route.chainId,
+    )?.binding;
     const ready = acceptance?.readiness.find(
       (r) => r.chainId === route.chainId,
     );
@@ -143,19 +167,20 @@ function Merchant(context: PoolContext & { merchant: PooledMerchant }) {
     )?.operatingFloor;
     return {
       chainId: route.chainId,
-      free: b?.free ?? null,
-      reserved: b?.reserved ?? null,
-      status: viewError
-        ? 'Stale'
-        : options.error || !ready
-          ? 'Acceptance unavailable'
-          : !ready.accepted
-            ? 'Inactive'
-            : ready.observation
-              ? 'Accepting'
-              : 'Route unavailable',
+      free: binding?.free.toString() ?? null,
+      reserved: binding?.reserved.toString() ?? null,
+      status:
+        binding === null
+          ? 'Vault unopened'
+          : options.error || !ready
+            ? 'Acceptance unavailable'
+            : !ready.accepted
+              ? 'Inactive'
+              : ready.observation
+                ? 'Accepting'
+                : 'Route unavailable',
       ...(floor ? { floor } : {}),
-      observation: b?.inventoryRead ?? null,
+      observation: binding?.observation ?? null,
     };
   });
   const active = intents.find(
@@ -170,6 +195,16 @@ function Merchant(context: PoolContext & { merchant: PooledMerchant }) {
           <Reference value={wallet.account!} />
         </p>
         <Buckets items={items} entity="merchant balance" />
+        <MerchantVaults
+          deployment={d}
+          wallet={wallet}
+          merchant={merchant}
+          vaults={vaults.value}
+          refresh={() => {
+            vaults.refresh();
+            options.refresh();
+          }}
+        />
         {active ? (
           <Flow
             source={active.terms.sourceChainId}
@@ -213,6 +248,7 @@ function Merchant(context: PoolContext & { merchant: PooledMerchant }) {
           record={record.value}
           readError={record.error ?? options.error}
           acceptance={acceptance}
+          vaults={vaults.value}
           refreshAcceptance={() => {
             record.refresh();
             options.refresh();
@@ -222,6 +258,7 @@ function Merchant(context: PoolContext & { merchant: PooledMerchant }) {
           {...context}
           policy={policy}
           record={record.value}
+          vaults={vaults.value}
           refreshAcceptance={() => {
             record.refresh();
             options.refresh();
@@ -273,12 +310,14 @@ function Merchant(context: PoolContext & { merchant: PooledMerchant }) {
 type MerchantContext = PoolContext & {
   merchant: PooledMerchant;
   record: SignedMerchantEndpoint | null | undefined;
+  vaults: MerchantVaultView[] | undefined;
   refreshAcceptance: () => void;
 };
 function Acceptance({
   deployment: d,
   wallet,
   merchant,
+  vaults,
   record,
   readError,
   acceptance,
@@ -293,7 +332,11 @@ function Acceptance({
     chains: number[];
     revision: string;
   }>();
-  const chain = d.coordinator.chainId;
+  const available =
+    vaults?.filter((item) => item.binding).map(({ chainId }) => chainId) ?? [];
+  const chain = manifestMerchant(d, merchant)
+    ? d.coordinator.chainId
+    : (review?.chains[0] ?? available[0] ?? d.routes[0]!.chainId);
   const action = useAction(d, wallet.account, 'acceptance', () => {
     refreshAcceptance();
     refresh();
@@ -344,6 +387,9 @@ function Acceptance({
           const option = acceptance?.accepts.find(
             (a) => a.network === `eip155:${route.chainId}`,
           );
+          const binding = vaults?.find(
+            (item) => item.chainId === route.chainId,
+          )?.binding;
           return (
             <div key={route.chainId}>
               <ChainTag id={route.chainId} />
@@ -354,12 +400,11 @@ function Acceptance({
                     ? 'Configured · not currently advertised'
                     : 'Not accepting'}
               </p>
-              <span>
-                Vault{' '}
-                <Reference
-                  value={pooledMerchantVault(route, merchant.merchantId)}
-                />
-              </span>
+              {binding && (
+                <span>
+                  Vault <Reference value={binding.vault.address} />
+                </span>
+              )}
               {option && (
                 <span>
                   Asset <Reference value={option.asset} />
@@ -369,11 +414,21 @@ function Acceptance({
           );
         })}
       </div>
+      {!!acceptance?.accepts.length && (
+        <a
+          className="p02-inline-link"
+          href={`${api}/merchants/${merchant.merchantId}/report`}
+        >
+          Open x402 report <ArrowRight size={16} />
+        </a>
+      )}
       {chains === undefined ? (
         <button
           type="button"
           onClick={() => setChains(accepted)}
-          disabled={record === undefined}
+          disabled={
+            record === undefined || (!available.length && !accepted.length)
+          }
         >
           Edit payment chains
         </button>
@@ -386,6 +441,10 @@ function Acceptance({
                 <input
                   type="checkbox"
                   checked={chains.includes(route.chainId)}
+                  disabled={
+                    !available.includes(route.chainId) &&
+                    !chains.includes(route.chainId)
+                  }
                   onChange={(event) => {
                     setReview(undefined);
                     setChains(
@@ -421,7 +480,8 @@ function Acceptance({
                 {review.chains.length
                   ? `Accept on ${review.chains.map(chainName).join(' and ')}. Funds settle to the registered merchant vault for each chain.`
                   : 'Disable new payments on both chains.'}{' '}
-                This signed configuration lasts 24 hours.
+                This signed configuration lasts 24 hours and can be signed by{' '}
+                <Reference value={wallet.account!} /> on {chainName(chain)}.
               </p>
               <SignButton
                 wallet={wallet}
@@ -453,6 +513,7 @@ function Acceptance({
                               : {}),
                         },
                         false,
+                        chain,
                       );
                       setReview(undefined);
                       setChains(undefined);
@@ -481,9 +542,8 @@ function Policy({
   deployment: d,
   wallet,
   merchant,
+  vaults,
   record,
-  view,
-  viewError,
   policy,
   refresh,
   refreshAcceptance,
@@ -510,9 +570,12 @@ function Policy({
     refreshAcceptance();
   });
   const display = policy?.sources[0];
-  const current = !!view && fresh(view, viewError);
+  const sourceChains =
+    vaults?.filter((item) => item.binding).map(({ chainId }) => chainId) ?? [];
   function edit() {
-    const source = Number(display?.sourceChainId ?? d.routes[0]!.chainId);
+    const source = Number(
+      display?.sourceChainId ?? sourceChains[0] ?? d.routes[0]!.chainId,
+    );
     const destination = Number(
       display?.destinationChainId ??
         d.routes.find((r) => r.chainId !== source)!.chainId,
@@ -541,20 +604,35 @@ function Policy({
     setReview(undefined);
   }
   async function live() {
-    requireFresh(view, viewError);
     const [freshView, binding] = await Promise.all([
-      get<NonNullable<PoolContext['view']>>('/treasury'),
+      get<NonNullable<PoolContext['view']>>('/treasury').catch(() => undefined),
       requireMerchant(d, merchant, account),
     ]);
-    requireFresh(freshView, undefined);
-    if (freshView.deploymentId !== d.deploymentId)
+    if (freshView && freshView.deploymentId !== d.deploymentId)
       throw new Error('Live treasury deployment changed.');
     const revision = await binding.coord.readContract({
       ...mandates(d),
       functionName: 'revision',
       args: [merchant.merchantId],
     });
-    return { ...binding, freshView, revision };
+    return {
+      ...binding,
+      freshView:
+        freshView && fresh(freshView, undefined) ? freshView : undefined,
+      revision,
+    };
+  }
+  async function preview(
+    observed: Awaited<ReturnType<typeof live>>['freshView'],
+    rule: MandateRule,
+    retain: boolean,
+  ): Promise<PolicyTerms> {
+    if (!observed)
+      return {
+        explanation: 'Waiting for a current treasury observation.',
+        eligible: false,
+      };
+    return previewPolicy(d, observed, merchant, rule, retain);
   }
   async function reviewDraft() {
     await action.run('', chain, async () => {
@@ -571,7 +649,7 @@ function Policy({
       const rules =
         draft.mode === 'paused'
           ? []
-          : [
+          : await Promise.all([
               mandateRule(d, merchant, draft, block.timestamp),
               ...(both
                 ? [
@@ -587,11 +665,11 @@ function Policy({
                     ),
                   ]
                 : []),
-            ];
+            ]);
       const entries = await Promise.all(
         rules.map(async (rule) => ({
           rule,
-          preview: await previewPolicy(d, freshView, merchant, rule, retain),
+          preview: await preview(freshView, rule, retain),
         })),
       );
       setReview({
@@ -619,19 +697,12 @@ function Policy({
       }
       const rules = review.entries.map((entry) => entry.rule);
       await Promise.all(
-        [
-          ...new Set(
-            rules.flatMap((rule) => [
-              Number(rule.sourceChainId),
-              Number(rule.destinationChainId),
-            ]),
-          ),
-        ].map((id) => requireMerchantVault(d, merchant, account, id)),
+        [...new Set(rules.map((rule) => Number(rule.sourceChainId)))].map(
+          (id) => requireMerchantVault(d, merchant, account, id),
+        ),
       );
       const updated = await Promise.all(
-        rules.map((rule) =>
-          previewPolicy(d, freshView, merchant, rule, review.retain),
-        ),
+        rules.map((rule) => preview(freshView, rule, review.retain)),
       );
       if (
         updated.some(
@@ -652,8 +723,15 @@ function Policy({
         args: [merchant.merchantId, revision, rules],
         account,
       });
-      const signer = await wallet.signer(chain, account);
-      const hash = await signer.writeContract(request);
+      const hash = await action.send(
+        wallet,
+        chain,
+        account,
+        request,
+        rules.length
+          ? 'Record the reviewed limits for future automatic Sweeps.'
+          : 'Revoke authorizations for new automatic Sweeps.',
+      );
       updateLink({
         revision: (revision + 1n).toString(),
         destinations: review.destinations,
@@ -809,6 +887,7 @@ function Policy({
                       },
                     },
                     true,
+                    chain,
                   );
                   updateLink(undefined);
                 },
@@ -823,7 +902,7 @@ function Policy({
         <button
           type="button"
           onClick={edit}
-          disabled={!current || action.busy || !record?.document.treasury}
+          disabled={action.busy || !record || !sourceChains.length}
         >
           Configure rebalancing
         </button>
@@ -859,7 +938,11 @@ function Policy({
                     }}
                   >
                     {d.routes.map((route) => (
-                      <option key={route.chainId} value={route.chainId}>
+                      <option
+                        key={route.chainId}
+                        value={route.chainId}
+                        disabled={!sourceChains.includes(route.chainId)}
+                      >
                         {chainName(route.chainId)}
                       </option>
                     ))}
@@ -879,7 +962,13 @@ function Policy({
                     }}
                   >
                     {d.routes.map((route) => (
-                      <option key={route.chainId} value={route.chainId}>
+                      <option
+                        key={route.chainId}
+                        value={route.chainId}
+                        disabled={
+                          !sourceChains.some((id) => id !== route.chainId)
+                        }
+                      >
                         {chainName(route.chainId)}
                       </option>
                     ))}
@@ -902,6 +991,7 @@ function Policy({
                     <input
                       type="checkbox"
                       checked={Boolean(reverse)}
+                      disabled={!sourceChains.includes(draft.destination)}
                       onChange={(e) => {
                         setReverse(
                           e.target.checked
@@ -943,7 +1033,7 @@ function Policy({
           <button
             type="button"
             className="p02-secondary"
-            disabled={!current || action.busy}
+            disabled={action.busy}
             onClick={() => void reviewDraft()}
           >
             Review policy
@@ -1004,7 +1094,7 @@ function Policy({
               <SignButton
                 wallet={wallet}
                 chain={chain}
-                disabled={!current || action.busy}
+                disabled={action.busy}
                 confirm={() => void savePolicy()}
               >
                 Save policy

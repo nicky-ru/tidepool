@@ -11,6 +11,7 @@ import {
   isAddressEqual,
   parseEther,
   toEventSelector,
+  zeroHash,
   type Address,
   type Hex,
   type Log,
@@ -197,10 +198,30 @@ export async function createLocalRelay(
             });
             if (
               args.deploymentId !== manifest.deploymentId ||
-              !isAddressEqual(args.token, route.token) ||
-              !vaults.has(args.vault)
+              !isAddressEqual(args.token, route.token)
             )
               return;
+            if (!vaults.has(args.vault)) {
+              if (args.kind > 1) return;
+              // Resolve enrollment from both chains so restarting the relay
+              // after vault creation needs no separate registry cursor.
+              const id = await router.read.canonicalMerchant([args.vault], {
+                blockNumber: log.blockNumber,
+              });
+              if (id === zeroHash || (args.kind === 0 && args.subject !== id))
+                return;
+              const [registered, enrolled] = await Promise.all([
+                router.read.merchantVault([id], {
+                  blockNumber: log.blockNumber,
+                }),
+                coordinator.read.merchantVaults([id, BigInt(route.chainId)]),
+              ]);
+              if (
+                !isAddressEqual(registered, args.vault) ||
+                !isAddressEqual(enrolled, args.vault)
+              )
+                return;
+            }
           } else return;
           const hash = await system.write.relay(
             [

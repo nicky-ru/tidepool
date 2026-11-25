@@ -6,7 +6,7 @@ import { network } from 'hardhat';
 import profile from '../../../docs/v0.2/local-profile.json' with { type: 'json' };
 import { deployPooledLocal } from '../scripts/pooled-local.js';
 
-void test('local deployment produces separate custody, registered makers and receipt-backed chain identities', async (t) => {
+void test('local deployment produces separate custody, pool configuration and receipt-backed chain identities', async (t) => {
   const chains: NetworkConnection[] = [];
   for (const { name } of profile.networks) {
     const c = await network.create(name);
@@ -42,8 +42,6 @@ void test('local deployment produces separate custody, registered makers and rec
     const pool = await chain.viem.getContractAt('PoolVault', route.poolVault);
     assert.equal(await pool.read.poolId(), manifest.pool.poolId);
     assert(isAddressEqual(await pool.read.token(), token.address));
-    for (const who of manifest.providers)
-      assert.equal(await pool.read.makers([who]), true);
     assert.equal(
       new Set([route.poolVault, ...route.merchantVaults.map((v) => v.vault)])
         .size,

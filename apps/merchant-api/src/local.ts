@@ -37,7 +37,7 @@ let closeEndpoints: (() => void) | undefined;
 const app = process.env.POOLED_DEPLOYMENT ? await pooled() : await legacy();
 
 async function pooled() {
-  const { deployment, clients, keys, loadEndpoint } =
+  const { deployment, clients, keys, dynamicKey, loadEndpoint } =
     await pooledServiceEnvironment(process.env, (path) =>
       readFile(path, 'utf8'),
     );
@@ -51,6 +51,7 @@ async function pooled() {
     acceptance,
     deployment,
     keys,
+    dynamicKey,
     store,
     facilitatorUrl,
   });

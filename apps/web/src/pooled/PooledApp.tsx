@@ -38,8 +38,7 @@ export default function PooledApp() {
     'deployment',
     async () => {
       const response = await fetch(api + '/deployment', { cache: 'no-store' });
-      if (!response.ok)
-        throw new Error('Local pooled deployment is unavailable.');
+      if (!response.ok) throw new Error('Pooled deployment is unavailable.');
       return parsePooledDeployment(await response.text());
     },
     0,
@@ -128,7 +127,7 @@ export default function PooledApp() {
             </button>
           </Notice>
         ) : (
-          <Notice>Reading the local registry…</Notice>
+          <Notice>Reading the pool registry…</Notice>
         )}
       </>
     );
@@ -137,7 +136,8 @@ export default function PooledApp() {
   else if (operator) content = <Operator {...context} />;
   else if (entry === 'treasury' && scope === 'intents' && id && isHash(id))
     content = <IntentPage {...context} id={id} operatorView={false} />;
-  else if (entry === 'treasury') content = <Treasury {...context} />;
+  else if (entry === 'treasury')
+    content = <Treasury {...context} correctiveView={scope === 'corrective'} />;
   else if (entry === 'liquidity') content = <Liquidity {...context} />;
   else if (scope && scope === context.deployment.pool.poolId)
     content = <PoolDetail {...context} />;
@@ -159,7 +159,7 @@ export default function PooledApp() {
         <div className="p02-top-inner">
           <div className="p02-top-brand">
             <Brand operator={operator} />
-            <Chip>Local v0.2</Chip>
+            <Chip>{deployment?.release ?? 'Pooled treasury'}</Chip>
           </div>
           <nav
             className="p02-nav"
@@ -216,7 +216,7 @@ export default function PooledApp() {
               {stale
                 ? 'Stale treasury read'
                 : view
-                  ? 'Local treasury read'
+                  ? 'Live treasury read'
                   : treasury.error
                     ? 'Treasury read unavailable'
                     : 'Reading treasury'}

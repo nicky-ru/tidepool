@@ -144,10 +144,15 @@ export class PooledJournal {
     chainId: number,
     start: bigint,
     addresses: Address[],
+    confirmations = 0n,
   ) {
     if ((await client.getChainId()) !== chainId)
       throw new Error('Wrong indexer chain ID');
-    const tip = await client.getBlock({ blockTag: 'latest' });
+    const latest = await client.getBlock({ blockTag: 'latest' });
+    const tip =
+      confirmations === 0n
+        ? latest
+        : await client.getBlock({ blockNumber: latest.number - confirmations });
     let next = start;
     const previous = this.db
       .prepare(

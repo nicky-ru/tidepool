@@ -48,7 +48,14 @@ if (!key || !/^0x[0-9a-fA-F]{64}$/.test(key))
   throw new Error('POOLED_OPERATOR_PRIVATE_KEY is required');
 const account = privateKeyToAccount(key as Hex);
 if (!isAddressEqual(account.address, deployment.operator))
-  throw new Error('Wrong local deployment operator');
+  throw new Error('Wrong selected deployment operator');
+if (
+  deployment.release === 'pooled-testnet-002' &&
+  process.env.ALLOW_TESTNET_SERVICE !== 'yes'
+)
+  throw new Error(
+    'Set ALLOW_TESTNET_SERVICE=yes for the public treasury worker',
+  );
 const singleton = new DatabaseSync(
   resolve(manifestDir, 'treasury-writer.lock.sqlite'),
 );
@@ -147,12 +154,27 @@ function spend(
       const client = clients.get(chainId)!;
       await client.call({ account: account.address, to, data });
       const wallet = wallets.get(chainId)!;
+      const eip1559 =
+        deployment.release === 'pooled-testnet-002' &&
+        chainId === coordinator.chainId;
+      const block = eip1559 ? await client.getBlock() : null;
       const request = await wallet.prepareTransactionRequest({
         account,
         to,
         data,
         type: 'eip1559',
+        ...(block?.baseFeePerGas != null
+          ? {
+              maxPriorityFeePerGas: 1n,
+              maxFeePerGas: block.baseFeePerGas * 2n + 1n,
+            }
+          : {}),
       });
+      const balance = await client.getBalance({ address: account.address });
+      if (balance < request.gas * request.maxFeePerGas)
+        throw new Error(
+          'Operator wallet cannot cover the estimated transaction fee',
+        );
       const raw = await account.signTransaction(request);
       const row = { chainId, action, raw, hash: keccak256(raw) };
       journal.set('pending_writes', id, row);
@@ -186,6 +208,18 @@ async function recoverWrites() {
 }
 
 const actions: PooledTreasuryActions = {
+  enroll: (owner, chainId, vault, id) =>
+    spend(
+      coordinator.chainId,
+      'enrollMerchant',
+      id,
+      coord.address,
+      encodeFunctionData({
+        abi: coord.abi,
+        functionName: 'enrollMerchant',
+        args: [owner, BigInt(chainId), vault],
+      }),
+    ),
   reconcile: (chainId, vault, id) =>
     spend(
       coordinator.chainId,
@@ -346,7 +380,7 @@ async function readAccounting() {
       FROM sponsorship_receipts r JOIN payment_scopes s ON s.id=r.payment_id`,
   )
     .filter((r) =>
-      deployment.merchants.some((m) => m.merchantId === r.merchantId),
+      deployment.routes.some((route) => route.chainId === r.chainId),
     )
     .map((r): PooledSponsorshipCost => ({
       ...r,

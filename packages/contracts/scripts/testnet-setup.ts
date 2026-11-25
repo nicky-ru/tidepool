@@ -31,6 +31,7 @@ type FundedRole = Exclude<WalletRole, 'Buyer'>;
 type Wallets = Record<WalletRole, Address>;
 type Chain = keyof typeof testnetNetworks;
 type Options = {
+  profile: string;
   funder: string;
   createWallets: boolean;
   passwordOnly: boolean;
@@ -57,11 +58,24 @@ const gasTargets: Record<Chain, Partial<Record<FundedRole, string>>> = {
     FacilitatorSponsor: '0.0004',
   },
 };
-const usdcTargets = [
+const v01UsdcTargets = [
   { chain: 'unichainSepolia', role: 'Merchant', minimum: 9_990_000n },
   { chain: 'baseSepolia', role: 'Maker', minimum: 9_950_000n },
   { chain: 'unichainSepolia', role: 'Buyer', minimum: 10_000n },
 ] as const;
+// Budget for the local release's Base-to-Unichain example, with Maker as LP.
+const v02UsdcTargets = [
+  { chain: 'baseSepolia', role: 'Merchant', minimum: 49_990_000n },
+  { chain: 'baseSepolia', role: 'Maker', minimum: 100_000_000n },
+  { chain: 'unichainSepolia', role: 'Maker', minimum: 100_000_000n },
+  { chain: 'baseSepolia', role: 'Buyer', minimum: 10_000n },
+] as const;
+type UsdcCheck = {
+  chain: Chain;
+  label: string;
+  account: Address;
+  minimum: bigint;
+};
 const balanceAbi = parseAbi([
   'function balanceOf(address account) view returns (uint256)',
 ]);
@@ -124,25 +138,24 @@ function resolveWallets(options: Options): Wallets {
 }
 
 async function verifyUsdc(
-  wallets: Wallets,
-  clients: Record<Chain, ReturnType<typeof createPublicClient>>,
+  clients: ReadonlyMap<Chain, ReturnType<typeof createPublicClient>>,
+  checks: readonly UsdcCheck[],
 ) {
-  for (const { chain, role, minimum } of usdcTargets) {
+  for (const { chain, label, account, minimum } of checks) {
     const { chainId } = testnetNetworks[chain];
     const record = reference.chains.find((entry) => entry.chainId === chainId);
     if (record === undefined)
       throw new Error(`Missing USDC network reference for ${chain}`);
-    const account = wallets[role];
-    const balance = await clients[chain].readContract({
+    const balance = await clients.get(chain)!.readContract({
       address: getAddress(record.token),
       abi: balanceAbi,
       functionName: 'balanceOf',
       args: [account],
     });
-    console.log(`${record.name}: ${role} has ${formatUnits(balance, 6)} USDC`);
+    console.log(`${record.name}: ${label} has ${formatUnits(balance, 6)} USDC`);
     if (balance < minimum)
       console.log(
-        `Claim USDC for ${account} on ${record.name} at https://faucet.circle.com/`,
+        `Claim USDC for ${account} on ${record.name} at https://faucet.circle.com/ (short ${formatUnits(minimum - balance, 6)} USDC)`,
       );
   }
 }
@@ -167,6 +180,10 @@ export default async function setupTestnet(
   options: Options,
   hre: HardhatRuntimeEnvironment,
 ) {
+  if (options.profile !== 'v0.1' && options.profile !== 'v0.2')
+    throw new Error('Use --profile v0.1 or --profile v0.2');
+  if (options.profile === 'v0.2' && options.broadcast)
+    throw new Error('The v0.2 funding profile is read-only');
   if (!options.createWallets && !options.broadcast) return prepare(options);
   const lock = new MultiProcessMutex(
     join(hre.config.paths.ignition, 'deployments', '.testnet-deploy'),
@@ -177,19 +194,21 @@ export default async function setupTestnet(
 async function prepare(options: Options) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(options.funder))
     throw new Error('Supply an existing local Foundry alias with --funder');
-  const networks = Object.entries(testnetNetworks).map(([name, network]) => ({
-    name: name as Chain,
-    ...network,
-    rpc: testnetRpc(network.rpcEnv),
-  }));
-  const clients = Object.fromEntries(
+  const pooled = options.profile === 'v0.2';
+  const networks = (Object.keys(testnetNetworks) as Chain[])
+    .filter((name) => !pooled || name !== 'ethereumSepolia')
+    .map((name) => {
+      const network = testnetNetworks[name];
+      return { name, ...network, rpc: testnetRpc(network.rpcEnv) };
+    });
+  const clients = new Map(
     networks.map(({ name, rpc }) => [
       name,
       createPublicClient({ transport: http(rpc, { retryCount: 0 }) }),
     ]),
-  ) as Record<Chain, ReturnType<typeof createPublicClient>>;
+  );
   for (const { name, chainId } of networks) {
-    const actual = await clients[name].getChainId();
+    const actual = await clients.get(name)!.getChainId();
     if (actual !== chainId)
       throw new Error(`${name}: expected chain ${chainId}, got ${actual}`);
   }
@@ -206,10 +225,30 @@ async function prepare(options: Options) {
   console.log(
     `export OPERATOR=${wallets.Operator} MERCHANT=${wallets.Merchant} MAKER=${wallets.Maker} BUYER=${wallets.Buyer} SPONSOR=${wallets.FacilitatorSponsor}`,
   );
-  await verifyUsdc(wallets, clients);
+  const usdcChecks: UsdcCheck[] = (
+    pooled ? v02UsdcTargets : v01UsdcTargets
+  ).map(({ chain, role, minimum }) => ({
+    chain,
+    label: role,
+    account: wallets[role],
+    minimum,
+  }));
+  if (pooled) {
+    console.log('v0.2 funding preflight: Maker is the liquidity provider');
+    console.log(`Funding account ${options.funder}: ${source}`);
+    for (const chain of ['baseSepolia', 'unichainSepolia'] as const) {
+      usdcChecks.push({
+        chain,
+        label: options.funder,
+        account: source,
+        minimum: 0n,
+      });
+    }
+  }
+  await verifyUsdc(clients, usdcChecks);
 
   for (const { name, chainId, rpc } of networks) {
-    const client = clients[name];
+    const client = clients.get(name)!;
     const balance = await client.getBalance({ address: source });
     const symbol = name === 'lasna' ? 'lREACT' : 'ETH';
     console.log(

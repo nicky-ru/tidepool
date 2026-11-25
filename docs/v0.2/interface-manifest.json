@@ -1,7 +1,7 @@
 {
   "schema": "reactive402.protocol-boundary",
   "protocolVersion": "0.2",
-  "revision": 1,
+  "revision": 2,
   "artifactKind": "semantic-interface",
   "environment": {
     "profile": "local-profile.json",
@@ -13,7 +13,8 @@
     "deploymentId": "Unique bytes32 per fresh deployment and embedded in write domains. Select an explicit deployment manifest produced from that deployment.",
     "registry": "Immutable canonical token, router and callback proxy per payment chain, pinned coordinator, system and funding providers. Merchant and pool vault bindings are immutable once admitted.",
     "legacyWriteAccess": false,
-    "balanceMigration": false
+    "balanceMigration": false,
+    "testnetRelease": "pooled-testnet-002 uses Base Sepolia (84532), Unichain Sepolia (1301) and Lasna (5318007). The release manifest pins infrastructure and canonical USDC only. Users create their own merchant vaults and LP positions."
   },
   "wireTypes": {
     "uint256": "Unsigned EVM integer, bigint in TypeScript, canonical decimal string in JSON; reject out-of-range values.",
@@ -57,7 +58,8 @@
     ],
     "replenishment": ["deploymentId", "poolId", "replenishmentId"],
     "observedLog": ["deploymentId", "chainId", "transactionHash", "logIndex"],
-    "participantRule": "Merchant ownership and an LP position may resolve to the same participant and wallet. Neither assignment grants the other's asset permissions."
+    "participantRule": "Merchant ownership and an LP position may resolve to the same participant and wallet. Neither assignment grants the other's asset permissions.",
+    "factoryMerchantRule": "The router derives both merchantId and participantId as keccak256(abi.encode(deploymentId, owner)). Each route allows one factory vault per identity. Router custody is separate from the coordinator’s Sweep enrollment."
   },
   "records": {
     "Participant": {

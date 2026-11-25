@@ -32,6 +32,7 @@ contract PooledRouter is AbstractPayer, ReentrancyGuard {
   mapping(bytes32 => address) public poolVault;
   mapping(bytes32 => uint256) public inventoryFloor;
   mapping(bytes32 => address) public merchantVault;
+  mapping(address => bytes32) public canonicalMerchant;
   mapping(address => bytes32) public vaultParticipant;
   mapping(address => bool) public admittedVault;
   mapping(bytes32 => LegReceipt) public legs;
@@ -45,6 +46,11 @@ contract PooledRouter is AbstractPayer, ReentrancyGuard {
     bytes data
   );
   event VaultAdmitted(bytes32 indexed subject, address vault, bool pool);
+  event MerchantVaultCreated(
+    bytes32 indexed merchantId,
+    address indexed owner,
+    address vault
+  );
   event SourceAllocated(
     bytes32 indexed matchId,
     bytes32 indexed poolId,
@@ -139,10 +145,24 @@ contract PooledRouter is AbstractPayer, ReentrancyGuard {
     bytes32 participant,
     address vault
   ) external admin {
-    if (id == 0 || merchantVault[id] != address(0)) revert InvalidTerms();
+    if (
+      id == 0 ||
+      id == PoolProtocol.merchantId(deploymentId, Vault(vault).owner()) ||
+      merchantVault[id] != address(0)
+    ) revert InvalidTerms();
     _admitSource(participant, vault);
     merchantVault[id] = vault;
     emit VaultAdmitted(id, vault, false);
+  }
+  function createMerchantVault() external returns (address vault) {
+    bytes32 id = PoolProtocol.merchantId(deploymentId, msg.sender);
+    if (merchantVault[id] != address(0)) revert InvalidState();
+    vault = address(new Vault(msg.sender, address(this), token));
+    merchantVault[id] = vault;
+    canonicalMerchant[vault] = id;
+    vaultParticipant[vault] = id;
+    admittedVault[vault] = true;
+    emit MerchantVaultCreated(id, msg.sender, vault);
   }
   function _admitSource(bytes32 participant, address vault) private {
     Vault v = Vault(vault);
@@ -162,7 +182,8 @@ contract PooledRouter is AbstractPayer, ReentrancyGuard {
   ) external nonReentrant {
     if (vaultParticipant[msg.sender] == 0) revert Unauthorized();
     Vault(msg.sender).withdrawFree(recipient, amount);
-    _snapshot(msg.sender, 0);
+    // Ordinary withdrawals from factory vaults never trigger a Reactive reaction.
+    if (canonicalMerchant[msg.sender] == 0) _snapshot(msg.sender, 0);
   }
   function snapshot(
     address sender,
@@ -179,7 +200,7 @@ contract PooledRouter is AbstractPayer, ReentrancyGuard {
         : PoolVault(vault).freeBalance();
     _emit(
       vault,
-      0,
+      canonicalMerchant[vault],
       0,
       abi.encode(generation, IERC20(token).balanceOf(vault), free)
     );

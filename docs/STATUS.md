@@ -52,6 +52,14 @@ Lasna wallet actions estimate the exact call and pass the gas limit, the larger 
 
 The [local migration instructions](v0.2/README.md) and [living research register](v0.2/open-questions.md) track the five-step sprint.
 
+Public funding preflight uses `setup:testnet --profile v0.2` with Lasna, Base Sepolia and Unichain Sepolia. It reports funding gaps for the 50 USDC Base-to-Unichain example. Maker is the liquidity provider.
+
+Operator setup now runs one selected Ignition transaction at a time. Preflight verifies the chain and creation evidence, and broadcast uses the Hardhat Operator keystore. The [v0.2 testnet operator runbook](v0.2/testnet-operator.md) lists the steps, reserve inputs, verification and receipt recovery. Read-only `verify-pool` checks configuration and authenticates each of four vault snapshots against canonical payment-chain logs.
+
+Local verification passed 58 Vitest, 64 Hardhat and 8 Playwright tests. The [pooled operator integration tests](../packages/contracts/test/pooled-testnet-deploy.ts) cover fresh deployment, adoption without new creations, one transaction per broadcast, receipt recovery, chain and signer mismatches, and authenticated snapshots for four vaults with distinct balances. ABI regeneration produced the tracked interfaces.
+
+Public testnet preflight passed for `pooled-testnet-001 --step register-pool`. All six [creation receipts](evidence/pooled-testnet-001-creations.json) matched their constructor inputs and on-chain identities. The Base and Unichain routers share an address, as do the pool vaults, with different receipts on each chain. Lasna estimated 49,140 gas at 100 gwei per gas and the Operator held 0.699224499987479424 lREACT. No setup transaction was broadcast. The next guided operator action is the `register-pool` broadcast. Live setup and snapshots are pending. The Base merchant vault preflight follows completed operator setup.
+
 ### Step 1 complete · local cutover
 
 Based on `9b0f863`, the lead accepted revision 1 of the [v0.2 semantic interface](v0.2/interface-manifest.json). The [Step 1 handoff](v0.2/step-01-handoff.md) records the local signing domains, shared fixture, verification and remaining baseline formatting failures. The next gated assignment is Step 2, pooled accounting and contracts.
@@ -71,3 +79,19 @@ The local product connects the public pool, wallet-backed LP and treasury journe
 ### Step 5 complete · local v0.2 release
 
 The release run verifies wallet-funded recovery, reconciles both token supplies and the share register, and records the deployment, balances and receipts in the browser report. The [release checkpoint](v0.2/step-05-handoff.md) links the scenario evidence and reproduction commands. The [economics comparison](v0.2/economics-comparison.md) holds the funded pilot pending measured demand, comparable execution prices and sustainable operator and LP economics. Hosted CI and v0.2 public testnet evidence remain pending.
+
+## Permissionless pooled onboarding
+
+The revised router derives a merchant identity from the deployment and wallet, creates one canonical custody vault per payment chain for that identity, and lets the wallet withdraw free USDC. Signed x402 settings can publish any chain where that wallet has a confirmed factory vault. The worker watches canonical router creation evidence and the current Lasna mandate and preferences. An eligible Sweep starts only with available capacity and a funded callback budget. Creation and ordinary factory vault outflows add no Reactive subscription work.
+
+Any wallet can queue a fully funded canonical USDC deposit. Each payment chain seals at most five deposits per epoch, and unaccepted deposits return to the tail of the queue. Share minimums, per-chain capacity, and concentration checks apply when pricing the batch. The browser presents the wallet, chain, effect and estimated gas before merchant and LP transactions.
+
+### Local verification
+
+- Hardhat passed 65 tests. The new contract cases covered stale and forged evidence, duplicate enrollment, exhausted reserves, both receipts for one committed Sweep, and recovery after the merchant revoked its mandate and funding became unavailable. A five-deposit barrier was accepted in a system relay with a 750,000-gas limit.
+- The new Chromium journey used two wallets absent from the deployment manifest. The merchant opened a vault, received a paid x402 purchase and withdrew free USDC before enrollment. The LP deposited and verified 10 credited shares on local Lasna. Callback debt blocked enrollment until cleared. Both origin receipts then confirmed payment for one committed match. The existing pooled browser regression also passed. [Local receipt evidence](evidence/pooled-permissionless-local.json)
+- Vitest passed 58 tests. Typecheck, application builds, ESLint, formatting, and Knip passed. The local relay rebuilt authentication after restart without processing factory merchant token transfers as subscribed events.
+
+### Public testnet
+
+The `pooled-testnet-002` setup is implemented as a separate Ignition release. The read-only preflight revalidated the six historical `pooled-testnet-001` creation receipts and verified Circle’s USDC signing domains on Base Sepolia and Unichain Sepolia. The Lasna Operator held 0.699224499987479424 lREACT. The coordinator quote was 0.6891863 lREACT, and the share register’s runtime code deposit alone would cost another 0.21934 lREACT. The shortfall is at least 0.209301800012520576 lREACT before share-register creation overhead, pool setup and the three provider reserves. Public broadcast, manifest export and signed acceptance are pending funding. [Operator runbook](v0.2/testnet-operator.md) · [Service setup](v0.2/local-services.md#run-the-services-against-pooled-testnet-002)

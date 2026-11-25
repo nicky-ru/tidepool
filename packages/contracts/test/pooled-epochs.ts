@@ -149,20 +149,34 @@ void test('only current-generation authenticated snapshots cover uncertainty', a
   assert.equal(view[3], 3n);
 });
 
-void test('a full local deposit queue seals and applies within the callback budget', async (ctx) => {
+void test('a deposit backlog seals bounded batches without letting unpriceable requests block later LPs', async (ctx) => {
   const f = await poolFixture(ctx);
   const b = f.routes[0]!;
-  for (let i = 0; i < 16; ++i) await f.deposit(0, 4, 1n);
-  await assert.rejects(f.deposit(0, 4, 1n));
+  const lp = b.accounts[7]!.account;
+  assert(!f.manifest.providers.includes(lp.address));
+  for (let i = 0; i < 5; ++i) await f.deposit(0, 4, 1n, 2n);
+  const next = await f.deposit(0, 7, 20n);
+  const canceled = await f.deposit(0, 7, 12n);
+  await b.vault.write.returnDeposit([canceled], { account: lp });
+  await assert.rejects(
+    b.vault.write.returnDeposit([canceled], { account: lp }),
+  );
   const requests = f.requests(
     await f.confirmed(await f.register.write.closeEpoch()),
   );
   for (const q of requests) {
     const receipt = await f.deliver(q);
     assert(receipt.gasUsed < q.gas);
-    await f.observe(q.route, receipt);
+    // A maximum-size barrier fits inside the live 900k gas limit including
+    // the system call frame and transaction overhead, with room to spare.
+    await f.observe(q.route, receipt, 750_000n);
   }
   await f.flow(await f.register.write.priceEpoch());
-  assert.equal(await b.vault.read.freeBalance(), 16n);
-  assert.equal(await f.register.read.supply(), 16n);
+  assert.equal(await b.vault.read.freeBalance(), 0n);
+  assert.equal(await b.vault.read.depositState([next]), 1);
+  assert.equal(await b.vault.read.pendingDeposits(), 25n);
+  await f.epoch();
+  assert.equal(await b.vault.read.freeBalance(), 20n);
+  assert.equal(await f.register.read.shares([lp.address]), 20n);
+  assert.equal(await b.vault.read.pendingDeposits(), 5n);
 });

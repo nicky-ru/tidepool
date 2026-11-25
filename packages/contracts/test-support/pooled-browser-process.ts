@@ -12,6 +12,7 @@ import {
   parseAbiItem,
   zeroAddress,
   type Address,
+  type Hex,
 } from 'viem';
 import {
   parsePooledDeployment,
@@ -335,10 +336,18 @@ export async function withPooledBrowser<T>(
       pauseCoordinator,
       addBaseReceipts,
       chainAt,
-      buyReport: () =>
+      buyReport: (merchantId?: Hex) =>
         processFor(
           serviceArgs('merchant-api', 'buyer', 'buyer'),
-          env,
+          merchantId
+            ? {
+                ...env,
+                RESOURCE_URL: new URL(
+                  `/api/v02/merchants/${merchantId}/report`,
+                  appUrl()!,
+                ).href,
+              }
+            : env,
         ).success(),
     };
   }

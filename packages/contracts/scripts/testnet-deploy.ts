@@ -1,5 +1,4 @@
-import { readFile, mkdir, writeFile, rm, rename } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { HardhatArtifactResolver } from '@nomicfoundation/hardhat-ignition/helpers';
 import { MultiProcessMutex } from '@nomicfoundation/hardhat-utils/synchronization';
@@ -23,12 +22,15 @@ import reference from '../../../docs/network-reference.json' with { type: 'json'
 import Coordinator from '../ignition/modules/Coordinator.js';
 import Router from '../ignition/modules/Router.js';
 
+import { readOptional, writeAtomic } from './testnet-files.js';
+import { deployPooledTestnetStep } from './pooled-testnet-deploy.js';
 import { testnetNetworks, testnetRpc } from './testnet-networks.js';
 
 type Roles = { operator: Address; merchant: Address; maker: Address };
 type Options = { release: string; broadcast: boolean; roles: Roles };
 const system = '0x8888888888888888888888888888888888888888';
 const decimalsAbi = parseAbi(['function decimals() view returns (uint8)']);
+const releasePattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 
 function address(value: string | undefined, label: string): Address {
   if (!value || !isAddress(value) || value.toLowerCase() === zeroAddress)
@@ -36,33 +38,12 @@ function address(value: string | undefined, label: string): Address {
   return getAddress(value);
 }
 
-const missing = (error: unknown) =>
-  (error as NodeJS.ErrnoException).code === 'ENOENT';
-async function readOptional(path: string) {
-  try {
-    return await readFile(path, 'utf8');
-  } catch (error) {
-    if (!missing(error)) throw error;
-    return undefined;
-  }
-}
-
-async function writeAtomic(path: string, contents: string) {
-  const temporary = `${path}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(temporary, contents, { flag: 'wx' });
-    await rename(temporary, path);
-  } finally {
-    await rm(temporary, { force: true });
-  }
-}
-
 export async function deployTestnet(
   hre: HardhatRuntimeEnvironment,
   options: Options,
 ) {
   const { release, broadcast } = options;
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(release))
+  if (!releasePattern.test(release))
     throw new Error(
       'Supply a release ID of 1–64 letters, digits, dashes or underscores',
     );
@@ -317,9 +298,24 @@ export async function deployTestnet(
 }
 
 export default async function deployTask(
-  { release, broadcast }: { release: string; broadcast: boolean },
+  {
+    release,
+    broadcast,
+    profile,
+    step,
+  }: { release: string; broadcast: boolean; profile: string; step: string },
   hre: HardhatRuntimeEnvironment,
 ) {
+  if (profile === 'v0.2')
+    return deployPooledTestnetStep(hre, {
+      release,
+      broadcast,
+      step,
+      operator: address(process.env.OPERATOR, 'Operator'),
+    });
+  if (profile !== 'v0.1')
+    throw new Error('Use --profile v0.1 or --profile v0.2');
+  if (step !== 'coordinator') throw new Error('--step requires --profile v0.2');
   for (const { rpcEnv } of Object.values(testnetNetworks)) testnetRpc(rpcEnv);
   const roles = {
     operator: address(process.env.OPERATOR, 'operator'),

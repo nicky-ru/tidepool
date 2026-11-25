@@ -152,10 +152,18 @@ error InvalidTerms();
 error InvalidState();
 error InsufficientFree();
 error LimitExceeded();
+// A full barrier must fit in one Reactive react() execution.
+uint256 constant DEPOSITS_PER_EPOCH = 5;
 library PoolProtocol {
   bytes32 internal constant INTENT_TYPEHASH = keccak256(
     'TreasuryIntent(bytes32 deploymentId,uint256 coordinatorChainId,address coordinator,bytes32 merchantId,bytes32 poolId,bytes32 participantId,uint8 authorizationKind,uint256 sourceChainId,address sourceToken,address sourceVault,uint256 destinationChainId,address destinationToken,address destinationRecipient,uint256 grossDebitCap,uint256 minimumNetPayout,uint256 maximumTotalFee,uint256 expiresAt,uint256 intentNonce,bytes32 quoteTermsDigest)'
   );
+  function merchantId(
+    bytes32 deploymentId,
+    address owner
+  ) internal pure returns (bytes32) {
+    return keccak256(abi.encode(deploymentId, owner));
+  }
   function hash(MatchTerms memory t) internal pure returns (bytes32) {
     return keccak256(abi.encode(keccak256('Reactive402.Match.v2'), t));
   }

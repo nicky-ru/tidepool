@@ -5,6 +5,7 @@ import {Math} from '@openzeppelin/contracts/utils/math/Math.sol';
 import {
   IPoolCoordinator,
   IPoolRouter,
+  DEPOSITS_PER_EPOCH,
   Barrier,
   Deposit,
   Allocation,
@@ -214,7 +215,8 @@ contract PoolShareRegister {
       barriers[i].epoch == epoch ||
       b.deficit
     ) return;
-    if (b.deposits.length > 16 || b.free > b.cash) revert InvalidTerms();
+    if (b.deposits.length > DEPOSITS_PER_EPOCH || b.free > b.cash)
+      revert InvalidTerms();
     // Explicit copy permits the legacy compiler to lower nested calldata arrays.
     Barrier storage v = barriers[i];
     v.epoch = epoch;
@@ -336,7 +338,7 @@ contract PoolShareRegister {
     }
   }
   function _priceDeposits(uint256[2] memory free) private {
-    bool[16][2] memory considered;
+    bool[DEPOSITS_PER_EPOCH][2] memory considered;
     for (uint256 pass; pass < 2; ++pass) {
       while (true) {
         uint256 bestSide = 2;

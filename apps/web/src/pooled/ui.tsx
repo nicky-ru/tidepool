@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import {
   ArrowRight,
   Box,
@@ -123,7 +123,8 @@ export function Receipt({ action }: { action: ActionState }) {
     <>
       {error && <Notice alert>{error}</Notice>}
       {success && <Notice>{success}</Notice>}
-      {action.submission && (
+      {action.review && <TransactionReview action={action} />}
+      {action.submission && !action.review && (
         <Notice>
           Preparing {action.submission.toLowerCase()}. Check your wallet when
           prompted.
@@ -157,6 +158,58 @@ export function Receipt({ action }: { action: ActionState }) {
         </div>
       )}
     </>
+  );
+}
+
+function TransactionReview({ action }: { action: ActionState }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  const review = action.review!;
+  return (
+    <dialog
+      ref={dialog}
+      className="p02-tx-review"
+      aria-label="Review transaction"
+      onCancel={(event) => {
+        event.preventDefault();
+        action.decide(false);
+      }}
+    >
+      <h2>Review transaction</h2>
+      <p>{review.effect}</p>
+      <dl className="p02-summary">
+        <div>
+          <dt>Chain</dt>
+          <dd>
+            <ChainTag id={review.chain} />
+          </dd>
+        </div>
+        <div>
+          <dt>Account</dt>
+          <dd>
+            <Reference value={review.account} full />
+          </dd>
+        </div>
+        <div>
+          <dt>Estimated gas</dt>
+          <dd>{review.gas.toLocaleString()} gas</dd>
+        </div>
+      </dl>
+      <div className="p02-tx-actions">
+        <button
+          type="button"
+          className="p02-secondary"
+          onClick={() => action.decide(false)}
+        >
+          Cancel
+        </button>
+        <button type="button" onClick={() => action.decide(true)}>
+          Continue to wallet
+        </button>
+      </div>
+    </dialog>
   );
 }
 export function SignButton({

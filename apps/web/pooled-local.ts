@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { PooledDeployment } from '@reactive402/shared/pooled';
+import { baseSepolia, reactiveTestnet, unichainSepolia } from 'viem/chains';
 import type { Plugin } from 'vite';
 
 const ports = new Map([
@@ -13,6 +14,9 @@ const readMethods = new Set([
   'eth_call',
   'eth_chainId',
   'eth_getBalance',
+  'eth_estimateGas',
+  'eth_gasPrice',
+  'eth_maxPriorityFeePerGas',
   'eth_getBlockByNumber',
   'eth_getLogs',
   'eth_getTransactionReceipt',
@@ -65,11 +69,11 @@ async function localRequest(req: IncomingMessage, res: ServerResponse) {
     return;
   }
   const path = req.url ?? '';
+  const deployment = JSON.parse(
+    await readFile(manifest, 'utf8'),
+  ) as PooledDeployment;
   const method = req.method;
   if (method === 'GET' && path === '/deployment') {
-    const deployment = JSON.parse(
-      await readFile(manifest, 'utf8'),
-    ) as PooledDeployment;
     const {
       protocolVersion,
       release,
@@ -139,9 +143,12 @@ async function localRequest(req: IncomingMessage, res: ServerResponse) {
     return;
   }
 
-  const rpc = /^\/rpc\/(31337|31338|31339)$/.exec(path);
+  const rpc = /^\/rpc\/([0-9]+)$/.exec(path);
   const merchant =
-    /^\/merchants\/0x[0-9a-fA-F]{64}\/(endpoint|accepts|ready)$/.exec(path);
+    /^\/merchants\/0x[0-9a-fA-F]{64}\/(endpoint|accepts|ready|report)$/.exec(
+      path,
+    );
+  const headers = new Headers();
   let upstream: URL | undefined;
   let body: string | undefined;
   if (rpc && method === 'POST') {
@@ -150,9 +157,32 @@ async function localRequest(req: IncomingMessage, res: ServerResponse) {
       string,
       string
     >;
-    upstream = loopback(
-      configured[chainId] ?? `http://127.0.0.1:${ports.get(chainId)}`,
-    );
+    if (deployment.release === 'local-v02-001' && ports.has(chainId)) {
+      upstream = loopback(
+        configured[chainId] ?? `http://127.0.0.1:${ports.get(chainId)}`,
+      );
+    } else if (deployment.release === 'pooled-testnet-002') {
+      const testnet = [baseSepolia, unichainSepolia, reactiveTestnet].find(
+        (chain) => chain.id === chainId,
+      );
+      const env =
+        chainId === 84532
+          ? process.env.BASE_SEPOLIA_RPC
+          : chainId === 1301
+            ? process.env.UNICHAIN_RPC
+            : process.env.REACTIVE_RPC;
+      if (testnet) {
+        upstream = new URL(
+          configured[chainId] ?? env ?? testnet.rpcUrls.default.http[0]!,
+        );
+        if (
+          upstream.protocol !== 'https:' ||
+          upstream.username ||
+          upstream.password
+        )
+          throw new Error('Expected an HTTPS public testnet RPC');
+      }
+    }
     body = await input(req);
     const call = JSON.parse(body) as { method?: string } | null;
     if (!call?.method || !readMethods.has(call.method)) {
@@ -168,6 +198,11 @@ async function localRequest(req: IncomingMessage, res: ServerResponse) {
       loopback(process.env.POOLED_MERCHANT_URL ?? 'http://127.0.0.1:3001'),
     );
     if (method === 'PUT') body = await input(req);
+    if (merchant[1] === 'report') {
+      const payment = req.headers['payment-signature'];
+      if (typeof payment === 'string')
+        headers.set('payment-signature', payment);
+    }
   } else if (
     (method === 'GET' && path === '/treasury') ||
     (method === 'POST' && /^\/treasury\/corrective\/(quote|submit)$/.test(path))
@@ -182,14 +217,18 @@ async function localRequest(req: IncomingMessage, res: ServerResponse) {
     json(res, 404, '{"error":"Unknown local pooled route"}');
     return;
   }
+  if (body !== undefined) headers.set('content-type', 'application/json');
   const response = await fetch(upstream, {
     method: method ?? 'GET',
-    ...(body !== undefined
-      ? { body, headers: { 'Content-Type': 'application/json' } }
-      : {}),
+    ...(body !== undefined ? { body } : {}),
+    headers,
     redirect: 'error',
-    signal: AbortSignal.timeout(9000),
+    signal: AbortSignal.timeout(merchant?.[1] === 'report' ? 60_000 : 9000),
   });
+  for (const header of ['payment-required', 'payment-response']) {
+    const value = response.headers.get(header);
+    if (value) res.setHeader(header, value);
+  }
   json(res, response.status, await response.text());
 }
 

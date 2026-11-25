@@ -10,6 +10,7 @@ import {
 } from './PoolProtocol.sol';
 
 interface IMandateRegistry {
+  function deploymentId() external view returns (bytes32);
   function merchants(
     bytes32 id
   ) external view returns (bytes32 participant, address owner);
@@ -58,16 +59,20 @@ contract TreasuryMandates {
   ) external {
     IMandateRegistry registry = IMandateRegistry(coordinator);
     (, address owner) = registry.merchants(merchant);
-    if (msg.sender != owner) revert Unauthorized();
+    bool derived =
+      merchant == PoolProtocol.merchantId(registry.deploymentId(), msg.sender);
+    if (msg.sender != owner && !(owner == address(0) && derived))
+      revert Unauthorized();
     if (expectedRevision != revision[merchant] || update.length > 2)
       revert InvalidTerms();
     uint256 next = ++revision[merchant];
     for (uint256 i; i < update.length; ++i) {
       SourceRule calldata r = update[i];
+      address bound = registry.merchantVaults(merchant, r.sourceChainId);
       if (
         r.sourceChainId == r.destinationChainId ||
         r.sourceVault == address(0) ||
-        registry.merchantVaults(merchant, r.sourceChainId) != r.sourceVault ||
+        ((!derived || bound != address(0)) && bound != r.sourceVault) ||
         registry.poolVaults(r.poolId, r.sourceChainId) == address(0) ||
         registry.poolVaults(r.poolId, r.destinationChainId) == address(0) ||
         r.destinationRecipient == address(0) ||
@@ -82,6 +87,19 @@ contract TreasuryMandates {
       ruleRevision[merchant][r.sourceChainId] = next;
     }
     emit PolicyUpdated(merchant, next, update);
+  }
+  function authorizesEnrollment(
+    bytes32 merchant,
+    uint256 chain,
+    address vault
+  ) external view returns (bool) {
+    uint256 current = revision[merchant];
+    SourceRule storage rule = rules[merchant][chain];
+    return
+      current != 0 &&
+      ruleRevision[merchant][chain] == current &&
+      rule.sourceVault == vault &&
+      rule.expiresAt > block.timestamp;
   }
   function sourceRule(
     bytes32 merchant,

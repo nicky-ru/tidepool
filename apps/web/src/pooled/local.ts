@@ -16,15 +16,18 @@ import {
   createWalletClient,
   custom,
   defineChain,
+  encodeFunctionData,
   formatEther,
   http,
   isAddress,
   isAddressEqual,
   numberToHex,
+  type Abi,
   type Address,
   type EIP1193Provider,
   type Hash,
 } from 'viem';
+import { baseSepolia, reactiveTestnet, unichainSepolia } from 'viem/chains';
 
 export const api = '/api/v02';
 const C = pooledAbis.PooledCoordinator;
@@ -37,12 +40,24 @@ const chainNames: Record<number, string> = {
   31337: 'Base',
   31338: 'Unichain',
   31339: 'Lasna',
+  [baseSepolia.id]: 'Base Sepolia',
+  [unichainSepolia.id]: 'Unichain Sepolia',
+  [reactiveTestnet.id]: 'Lasna',
 };
 export function chainName(id: number | string) {
   return chainNames[Number(id)] ?? `Chain ${id}`;
 }
 const ports: Record<number, number> = { 31337: 9545, 31338: 9546, 31339: 9547 };
-function localChain(id: number) {
+const networks = new Map(
+  [baseSepolia, unichainSepolia, reactiveTestnet].map((chain) => [
+    Number(chain.id),
+    chain,
+  ]),
+);
+function walletChain(id: number) {
+  const network = networks.get(id);
+  if (network) return network;
+  if (!ports[id]) throw new Error('Unsupported deployment chain');
   return defineChain({
     id,
     name: `${chainName(id)} local`,
@@ -56,7 +71,7 @@ const clients = new Map(
     .map((id) => [
       id,
       createPublicClient({
-        chain: localChain(id),
+        chain: walletChain(id),
         transport: http(`${api}/rpc/${id}`, { retryCount: 0, timeout: 10_000 }),
       }),
     ]),
@@ -65,6 +80,58 @@ export function client(id: number) {
   const result = clients.get(id);
   if (!result) throw new Error('Unsupported deployment chain');
   return result;
+}
+
+const logHistory = new Map<
+  string,
+  {
+    blockNumber: bigint;
+    blockHash: Hash;
+    events: readonly unknown[];
+  }
+>();
+
+export async function pooledLogs<Event>(
+  d: PooledDeployment,
+  chainId: number,
+  filter: string,
+  start: bigint,
+  read: (fromBlock: bigint, toBlock: bigint | 'latest') => Promise<Event[]>,
+  at?: { number: bigint; hash: Hash },
+): Promise<Event[]> {
+  if (!networks.has(chainId)) return read(start, at?.number ?? 'latest');
+  const rpc = client(chainId);
+  const tip = at ?? (await rpc.getBlock());
+  const key = [d.deploymentId, chainId, filter, start].join(':');
+  const previous = logHistory.get(key);
+  let next = start;
+  let events: Event[] = [];
+  if (previous && previous.blockNumber <= tip.number) {
+    const hash =
+      previous.blockNumber === tip.number
+        ? tip.hash
+        : (await rpc.getBlock({ blockNumber: previous.blockNumber })).hash;
+    if (hash === previous.blockHash) {
+      next = previous.blockNumber + 1n;
+      events = [...previous.events] as Event[];
+    }
+  }
+  if (next > tip.number) return events;
+  const pageSize = 1_000n;
+  while (next <= tip.number) {
+    const end =
+      next + pageSize - 1n < tip.number ? next + pageSize - 1n : tip.number;
+    events.push(...(await read(next, end)));
+    next = end + 1n;
+  }
+  if ((await rpc.getBlock({ blockNumber: tip.number })).hash !== tip.hash)
+    throw new Error('Chain history changed during the read. Retry this view.');
+  logHistory.set(key, {
+    blockNumber: tip.number,
+    blockHash: tip.hash,
+    events: [...events],
+  });
+  return events;
 }
 
 export function usd(value: string | bigint | null | undefined) {
@@ -124,16 +191,18 @@ export async function get<T>(
           body: JSON.stringify(body),
         }),
   });
-  const data = (await response.json()) as T & {
-    error?: string;
-    reason?: string;
-  };
+  const data = (await response.json()) as
+    | (T & {
+        error?: string;
+        reason?: string;
+      })
+    | null;
   if (!response.ok)
     throw new ApiError(
       response.status,
-      data.error ?? data.reason ?? 'Local live data unavailable',
+      data?.error ?? data?.reason ?? 'Live data unavailable',
     );
-  return data;
+  return data as T;
 }
 export function isNotFound(error: unknown) {
   return error instanceof ApiError && error.status === 404;
@@ -163,32 +232,37 @@ export async function requireRegistry(d: PooledDeployment) {
     );
   return { coord, registry };
 }
-export async function requireRoute(d: PooledDeployment, id: number) {
+export async function requireRouter(d: PooledDeployment, id: number) {
   const route = d.routes.find((item) => item.chainId === id);
   if (!route) throw new Error('Unsupported payment chain.');
   const rpc = client(id);
   const router = { abi: R, address: route.router } as const;
-  const [
-    chainId,
-    release,
-    vault,
-    token,
-    coordinator,
-    proxy,
-    poolId,
-    vaultRouter,
-    vaultToken,
-  ] = await Promise.all([
+  const [chainId, release, token, coordinator, proxy] = await Promise.all([
     rpc.getChainId(),
     rpc.readContract({ ...router, functionName: 'deploymentId' }),
+    rpc.readContract({ ...router, functionName: 'token' }),
+    rpc.readContract({ ...router, functionName: 'coordinator' }),
+    rpc.readContract({ ...router, functionName: '_SERVICE_PROVIDER' }),
+  ]);
+  if (
+    chainId !== id ||
+    release !== d.deploymentId ||
+    !isAddressEqual(token, route.token) ||
+    !isAddressEqual(coordinator, d.coordinator.address) ||
+    !isAddressEqual(proxy, route.callbackProxy)
+  )
+    throw new Error('Live payment router changed. Reload this workspace.');
+  return { rpc, route, router };
+}
+
+export async function requireRoute(d: PooledDeployment, id: number) {
+  const { rpc, route, router } = await requireRouter(d, id);
+  const [vault, poolId, vaultRouter, vaultToken] = await Promise.all([
     rpc.readContract({
       ...router,
       functionName: 'poolVault',
       args: [d.pool.poolId],
     }),
-    rpc.readContract({ ...router, functionName: 'token' }),
-    rpc.readContract({ ...router, functionName: 'coordinator' }),
-    rpc.readContract({ ...router, functionName: '_SERVICE_PROVIDER' }),
     rpc.readContract({
       abi: V,
       address: route.poolVault,
@@ -206,12 +280,7 @@ export async function requireRoute(d: PooledDeployment, id: number) {
     }),
   ]);
   if (
-    chainId !== id ||
-    release !== d.deploymentId ||
     !isAddressEqual(vault, route.poolVault) ||
-    !isAddressEqual(token, route.token) ||
-    !isAddressEqual(coordinator, d.coordinator.address) ||
-    !isAddressEqual(proxy, route.callbackProxy) ||
     poolId !== d.pool.poolId ||
     !isAddressEqual(vaultRouter, router.address) ||
     !isAddressEqual(vaultToken, route.token)
@@ -309,7 +378,7 @@ export function useWallet() {
   async function switchTo(id: number) {
     const provider = injected();
     if (!provider) return;
-    const chain = localChain(id);
+    const chain = walletChain(id);
     const switchRequest = () =>
       provider.request({
         method: 'wallet_switchEthereumChain',
@@ -346,7 +415,7 @@ export function useWallet() {
     const provider = injected();
     if (!provider) throw new Error('Connect an injected wallet first.');
     const wallet = createWalletClient({
-      chain: localChain(id),
+      chain: walletChain(id),
       account: expected,
       transport: custom(provider, { retryCount: 0 }),
     });
@@ -459,6 +528,12 @@ export function requireFresh(
 }
 
 type Tx = { chain: number; hash: Hash; label: string };
+type TransactionReview = {
+  account: Address;
+  chain: number;
+  effect: string;
+  gas: bigint;
+};
 function pendingTx(storageKey: string | undefined): Tx | undefined {
   if (!storageKey) return;
   try {
@@ -491,6 +566,16 @@ export function useAction(
   const inFlight = useRef(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [review, setReview] = useState<TransactionReview>();
+  const reviewDecision = useRef<(confirmed: boolean) => void>(undefined);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      reviewDecision.current?.(false);
+    };
+  }, []);
   const receipt = useRead(
     tx?.hash,
     async () => {
@@ -554,8 +639,60 @@ export function useAction(
     }
   }
 
+  function decide(confirmed: boolean) {
+    reviewDecision.current?.(confirmed);
+    reviewDecision.current = undefined;
+    setReview(undefined);
+  }
+
+  async function send(
+    wallet: LocalWallet,
+    chain: number,
+    signer: Address,
+    call: {
+      address: Address;
+      abi: Abi;
+      functionName: string;
+      args?: readonly unknown[] | undefined;
+    },
+    effect: string,
+  ) {
+    const rpc = client(chain);
+    const transaction = {
+      account: signer,
+      to: call.address,
+      data: encodeFunctionData(call),
+    };
+    const gas = await rpc.estimateGas(transaction);
+    const fees =
+      chain === reactiveTestnet.id
+        ? await Promise.all([
+            rpc.getBlock(),
+            rpc.estimateMaxPriorityFeePerGas().catch(() => 1n),
+          ]).then(([block, tip]) => {
+            const maxPriorityFeePerGas = tip > 0n ? tip : 1n;
+            return {
+              maxPriorityFeePerGas,
+              maxFeePerGas:
+                (block.baseFeePerGas ?? 0n) * 2n + maxPriorityFeePerGas,
+            };
+          })
+        : {};
+    if (!mounted.current) throw new Error('Transaction review cancelled.');
+    const confirmed = await new Promise<boolean>((resolve) => {
+      reviewDecision.current = resolve;
+      setReview({ account: signer, chain, effect, gas });
+    });
+    if (!confirmed) throw new Error('Transaction review cancelled.');
+    const activeWallet = await wallet.signer(chain, signer);
+    return activeWallet.sendTransaction({ ...transaction, ...fees, gas });
+  }
+
   return {
     run,
+    send,
+    review,
+    decide,
     error,
     success,
     submission,

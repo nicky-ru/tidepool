@@ -16,29 +16,28 @@ export function mountPooledEndpoints(
   const lock = new DatabaseSync(join(directory, 'endpoint-writer.sqlite'));
   lock.exec('PRAGMA busy_timeout = 2000');
   const route = '/merchants/:merchantId/endpoint';
-  const merchants = new Map(
-    acceptance.deployment.merchants.map((merchant) => [
-      merchant.merchantId.toLowerCase(),
-      merchant,
-    ]),
-  );
+  const scope = (id: string) =>
+    /^0x[0-9a-f]{64}$/.test(id.toLowerCase())
+      ? (id.toLowerCase() as `0x${string}`)
+      : undefined;
 
   app.get(route, async (req, res) => {
-    const merchant = merchants.get(req.params.merchantId.toLowerCase());
-    if (!merchant) {
+    const merchantId = scope(req.params.merchantId);
+    if (!merchantId) {
       res.status(404).json({ error: 'merchant_not_found' });
       return;
     }
     try {
-      res.json(await acceptance.load(merchant.merchantId));
-    } catch {
-      res.status(503).json({ error: 'endpoint_unavailable' });
+      res.json(await acceptance.load(merchantId));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') res.json(null);
+      else res.status(503).json({ error: 'endpoint_unavailable' });
     }
   });
 
   app.put(route, async (req, res) => {
-    const merchant = merchants.get(req.params.merchantId.toLowerCase());
-    if (!merchant) {
+    const merchantId = scope(req.params.merchantId);
+    if (!merchantId) {
       res.status(404).json({ error: 'merchant_not_found' });
       return;
     }
@@ -52,24 +51,29 @@ export function mountPooledEndpoints(
       return;
     }
     try {
-      await acceptance.configuration(merchant.merchantId, record);
+      await acceptance.configuration(merchantId, record);
     } catch {
       res.status(400).json({ error: 'endpoint_authorization_failed' });
       return;
     }
 
-    const path = join(directory, merchant.merchantId + '.json');
+    const path = join(directory, merchantId + '.json');
     let saved: SignedMerchantEndpoint | null;
     try {
       // Serialize revisions across writers, then publish by atomic rename.
       lock.exec('BEGIN EXCLUSIVE');
       try {
-        const current = JSON.parse(
-          readFileSync(path, 'utf8'),
-        ) as SignedMerchantEndpoint;
+        let current: SignedMerchantEndpoint | undefined;
+        try {
+          current = JSON.parse(
+            readFileSync(path, 'utf8'),
+          ) as SignedMerchantEndpoint;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
         const revision = BigInt(record.document.revision);
-        const previous = BigInt(current.document.revision);
-        if (revision <= previous) {
+        const previous = BigInt(current?.document.revision ?? 0);
+        if (current && revision <= previous) {
           const same =
             revision === previous &&
             merchantEndpointMessage(record.document) ===

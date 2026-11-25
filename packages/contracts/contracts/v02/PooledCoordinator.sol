@@ -30,6 +30,7 @@ contract PooledCoordinator is AbstractReactive {
   uint256 private constant TRANSFER = uint256(
     keccak256('Transfer(address,address,uint256)')
   );
+  uint256 private constant MERCHANT_OBSERVATION_TTL = 120 seconds;
   TreasuryMandates public immutable mandates;
   bytes32 public immutable deploymentId;
   address public immutable operator;
@@ -45,6 +46,8 @@ contract PooledCoordinator is AbstractReactive {
     Accounting.Account cash;
     uint256 generation;
     uint256 reportedFree;
+    bytes32 canonicalMerchant;
+    uint256 snapshotRequestedAt;
     bool bound;
     bool pending;
   }
@@ -106,6 +109,11 @@ contract PooledCoordinator is AbstractReactive {
     uint256 generation,
     uint256 blockNumber,
     uint256 logIndex
+  );
+  event MerchantEnrolled(
+    bytes32 indexed merchantId,
+    uint256 indexed chainId,
+    address vault
   );
   event LegObserved(
     bytes32 indexed matchId,
@@ -201,6 +209,7 @@ contract PooledCoordinator is AbstractReactive {
     Merchant storage m = merchants[id];
     if (
       id == 0 ||
+      id == PoolProtocol.merchantId(deploymentId, owner) ||
       participant == 0 ||
       owner == address(0) ||
       merchantVaults[id][chain] != address(0)
@@ -213,16 +222,41 @@ contract PooledCoordinator is AbstractReactive {
     merchantVaults[id][chain] = vault;
     _bind(chain, vault);
   }
-  function _bind(uint256 chain, address vault) private {
-    Route storage r = routes[chain];
-    Book storage b = books[chain][vault];
-    if (vault == address(0) || r.router == address(0) || b.bound)
+  function enrollMerchant(
+    address owner,
+    uint256 chain,
+    address vault
+  ) external admin {
+    bytes32 id = PoolProtocol.merchantId(deploymentId, owner);
+    if (
+      owner == address(0) ||
+      merchantVaults[id][chain] != address(0) ||
+      !mandates.authorizesEnrollment(id, chain, vault)
+    ) revert InvalidTerms();
+    _requireFunded();
+    merchants[id] = Merchant(id, owner);
+    merchantVaults[id][chain] = vault;
+    Book storage b = _bindBook(chain, vault);
+    b.canonicalMerchant = id;
+    _reconcile(chain, vault);
+    emit MerchantEnrolled(id, chain, vault);
+  }
+  function _bindBook(
+    uint256 chain,
+    address vault
+  ) private returns (Book storage b) {
+    b = books[chain][vault];
+    if (vault == address(0) || routes[chain].router == address(0) || b.bound)
       revert InvalidTerms();
     b.bound = true;
+  }
+  function _bind(uint256 chain, address vault) private {
+    _bindBook(chain, vault);
+    address token = routes[chain].token;
     uint256 v = uint256(uint160(vault));
     SYSTEM.subscribe(
       chain,
-      r.token,
+      token,
       TRANSFER,
       v,
       REACTIVE_IGNORE,
@@ -230,7 +264,7 @@ contract PooledCoordinator is AbstractReactive {
     );
     SYSTEM.subscribe(
       chain,
-      r.token,
+      token,
       TRANSFER,
       REACTIVE_IGNORE,
       v,
@@ -239,13 +273,26 @@ contract PooledCoordinator is AbstractReactive {
     _reconcile(chain, vault);
   }
   function reconcile(uint256 chain, address vault) external admin {
-    if (!books[chain][vault].bound) revert InvalidTerms();
+    Book storage b = books[chain][vault];
+    if (!b.bound) revert InvalidTerms();
+    if (b.canonicalMerchant != 0) {
+      if (!mandates.authorizesEnrollment(b.canonicalMerchant, chain, vault))
+        revert InvalidTerms();
+      _requireFunded();
+    }
     _reconcile(chain, vault);
+  }
+  function _requireFunded() private view {
+    if (
+      IOmniFunding(address(_SERVICE_PROVIDER)).reserves(address(this)) == 0 ||
+      _SERVICE_PROVIDER.debt(address(this)) != 0
+    ) revert InvalidState();
   }
   function _reconcile(uint256 chain, address vault) private {
     Book storage b = books[chain][vault];
     ++b.generation;
     b.pending = true;
+    if (b.canonicalMerchant != 0) b.snapshotRequestedAt = block.timestamp;
     _callback(
       chain,
       abi.encodeCall(IPoolRouter.snapshot, (address(0), vault, b.generation))
@@ -268,7 +315,7 @@ contract PooledCoordinator is AbstractReactive {
   {
     Book storage b = books[chain][vault];
     return (
-      b.cash.ready() && !b.pending,
+      _ready(chain, vault),
       b.cash.observed(),
       b.reportedFree,
       b.generation,
@@ -361,6 +408,11 @@ contract PooledCoordinator is AbstractReactive {
       t.destinationRecipient == address(0) ||
       t.operatorRecipient == address(0)
     ) revert InvalidTerms();
+    if (books[t.sourceChainId][t.sourceVault].canonicalMerchant != 0) {
+      if (t.authorizationKind != 1 || msg.sender != operator)
+        revert Unauthorized();
+      _requireFunded();
+    }
     if (
       t.sourcePoolVault != poolVaults[t.poolId][t.sourceChainId] ||
       t.destinationPoolVault != poolVaults[t.poolId][t.destinationChainId] ||
@@ -387,7 +439,11 @@ contract PooledCoordinator is AbstractReactive {
   }
   function _ready(uint256 chain, address vault) private view returns (bool) {
     Book storage b = books[chain][vault];
-    return b.cash.ready() && !b.pending;
+    return
+      b.cash.ready() &&
+      !b.pending &&
+      (b.canonicalMerchant == 0 ||
+        block.timestamp <= b.snapshotRequestedAt + MERCHANT_OBSERVATION_TTL);
   }
   function matchStatus(
     bytes32 id
@@ -464,6 +520,7 @@ contract PooledCoordinator is AbstractReactive {
       !books[log_.chainId][vault].bound
     ) return;
     if (kind == 0) {
+      if (subject != books[log_.chainId][vault].canonicalMerchant) return;
       _snapshot(log_, vault, data);
       return;
     }
@@ -500,9 +557,10 @@ contract PooledCoordinator is AbstractReactive {
     Book storage dest = books[l.chainId][to];
     if (
       src.bound &&
+      src.canonicalMerchant == 0 &&
       (!src.cash.initialized || Accounting.afterPosition(p, src.cash.watermark))
     ) src.cash.markUncertain(p);
-    if (dest.bound)
+    if (dest.bound && dest.canonicalMerchant == 0)
       dest.cash.incoming(
         _origin(l),
         p,

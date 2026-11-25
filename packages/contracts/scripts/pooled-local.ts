@@ -150,8 +150,6 @@ export async function deployPooledLocal({
       'admitPool',
       await router.write.admitPool([poolId, vault.address, 1000000n]),
     );
-    for (const owner of providers)
-      await local('admitMaker', await vault.write.admitMaker([owner]));
     await registered(
       'registerRoute',
       await coordinator.write.registerRoute([

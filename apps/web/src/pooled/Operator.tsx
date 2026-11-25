@@ -8,7 +8,7 @@ import {
   Radio,
   ShieldCheck,
 } from 'lucide-react';
-import { isAddress, isAddressEqual, parseEther, type Address } from 'viem';
+import { isAddressEqual, parseEther, type Address } from 'viem';
 import type {
   PooledFundingView,
   PooledTreasuryView,
@@ -22,7 +22,6 @@ import {
   useAction,
   useRead,
   when,
-  V,
 } from './local.js';
 import { coordinatorOperator, readPause } from './intent-data.js';
 import { poolTerms, shareRegister } from './pool-data.js';
@@ -100,8 +99,6 @@ function Console(context: PoolContext & { account: Address }) {
   });
   const [reservedTarget, setReservedTarget] = useState<PooledFundingView>();
   const [topUp, setTopUp] = useState('');
-  const [maker, setMaker] = useState('');
-  const [makerChain, setMakerChain] = useState(d.routes[0]!.chainId);
   const [pauseReview, setPauseReview] = useState<boolean>();
   const [snapshotChain, setSnapshotChain] = useState(d.routes[0]!.chainId);
   const coordId = d.coordinator.chainId;
@@ -270,29 +267,6 @@ function Console(context: PoolContext & { account: Address }) {
         return (await wallet.signer(coordId, account)).writeContract(request);
       },
     );
-  }
-  async function admitMaker() {
-    await action.run('Maker admission', makerChain, async () => {
-      if (!isAddress(maker)) throw new Error('Enter a valid wallet address.');
-      const { rpc, route, router } = await requireRoute(d, makerChain);
-      const operator = await rpc.readContract({
-        ...router,
-        functionName: 'operator',
-      });
-      if (
-        !isAddressEqual(operator, account) ||
-        !isAddressEqual(account, d.operator)
-      )
-        throw new Error('This wallet lacks the router operator capability.');
-      const { request } = await rpc.simulateContract({
-        abi: V,
-        address: route.poolVault,
-        functionName: 'admitMaker',
-        args: [maker],
-        account,
-      });
-      return (await wallet.signer(makerChain, account)).writeContract(request);
-    });
   }
 
   return (
@@ -698,38 +672,6 @@ function Console(context: PoolContext & { account: Address }) {
               confirm={() => void reconcile()}
             >
               Request inventory snapshot
-            </SignButton>
-          </div>
-          <div className="p02-form">
-            <h3>Admit liquidity provider</h3>
-            <label>
-              Maker admission chain
-              <select
-                value={makerChain}
-                onChange={(e) => setMakerChain(Number(e.target.value))}
-              >
-                {d.routes.map(({ chainId }) => (
-                  <option key={chainId} value={chainId}>
-                    {chainName(chainId)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Maker wallet
-              <input
-                value={maker}
-                onChange={(e) => setMaker(e.target.value)}
-                placeholder="0x…"
-              />
-            </label>
-            <SignButton
-              wallet={wallet}
-              chain={makerChain}
-              disabled={action.busy}
-              confirm={() => void admitMaker()}
-            >
-              Admit maker
             </SignButton>
           </div>
         </div>

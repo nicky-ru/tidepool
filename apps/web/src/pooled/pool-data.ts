@@ -1,7 +1,14 @@
 import { erc20Abi, getAbiItem, isAddressEqual } from 'viem';
 import type { Address } from 'viem';
 import type { PooledDeployment } from '@reactive402/shared/pooled';
-import { client, requireRegistry, requireRoute, S, V } from './local.js';
+import {
+  client,
+  pooledLogs,
+  requireRegistry,
+  requireRoute,
+  S,
+  V,
+} from './local.js';
 
 export const shareRegister = (d: PooledDeployment) =>
   ({ abi: S, address: d.pool.shareRegister }) as const;
@@ -76,10 +83,8 @@ export async function funding(
   account: Address,
 ) {
   const { rpc, route } = await requireRoute(d, id);
-  const vault = { abi: V, address: route.poolVault } as const;
   const token = { abi: erc20Abi, address: route.token } as const;
-  const [admitted, balance, allowance] = await Promise.all([
-    rpc.readContract({ ...vault, functionName: 'makers', args: [account] }),
+  const [balance, allowance] = await Promise.all([
     rpc.readContract({ ...token, functionName: 'balanceOf', args: [account] }),
     rpc.readContract({
       ...token,
@@ -87,7 +92,7 @@ export async function funding(
       args: [account, route.poolVault],
     }),
   ]);
-  return { admitted, balance, allowance };
+  return { balance, allowance };
 }
 
 export async function ownedShares(d: PooledDeployment, account: Address) {
@@ -110,14 +115,21 @@ export async function lpRequests(d: PooledDeployment, account: Address) {
   const { coord } = await requireRegistry(d);
   const share = shareRegister(d);
   const [queued, price] = await Promise.all([
-    coord.getLogs({
-      address: share.address,
-      event: getAbiItem({ abi: S, name: 'ExitQueued' }),
-      args: { maker: account },
-      fromBlock: BigInt(d.coordinator.startBlock),
-      toBlock: 'latest',
-      strict: true,
-    }),
+    pooledLogs(
+      d,
+      d.coordinator.chainId,
+      `exits:${account}`,
+      BigInt(d.coordinator.startBlock),
+      (fromBlock, toBlock) =>
+        coord.getLogs({
+          address: share.address,
+          event: getAbiItem({ abi: S, name: 'ExitQueued' }),
+          args: { maker: account },
+          fromBlock,
+          toBlock,
+          strict: true,
+        }),
+    ),
     coord.readContract({ ...share, functionName: 'phase' }),
   ]);
   const exits = await Promise.all(
@@ -159,26 +171,40 @@ export async function lpRequests(d: PooledDeployment, account: Address) {
       return { id: args.id, transactionHash, ...record, claims };
     }),
   );
-  const depositAdmission = await coord.getLogs({
-    address: share.address,
-    event: getAbiItem({ abi: S, name: 'DepositAdmitted' }),
-    args: { maker: account },
-    fromBlock: BigInt(d.coordinator.startBlock),
-    toBlock: 'latest',
-    strict: true,
-  });
+  const depositAdmission = await pooledLogs(
+    d,
+    d.coordinator.chainId,
+    `deposit-credits:${account}`,
+    BigInt(d.coordinator.startBlock),
+    (fromBlock, toBlock) =>
+      coord.getLogs({
+        address: share.address,
+        event: getAbiItem({ abi: S, name: 'DepositAdmitted' }),
+        args: { maker: account },
+        fromBlock,
+        toBlock,
+        strict: true,
+      }),
+  );
   const deposits = (
     await Promise.all(
       d.routes.map(async (route) => {
         const { rpc } = await requireRoute(d, route.chainId);
-        const logs = await rpc.getLogs({
-          address: route.poolVault,
-          event: getAbiItem({ abi: V, name: 'DepositQueued' }),
-          args: { maker: account },
-          fromBlock: BigInt(route.startBlock),
-          toBlock: 'latest',
-          strict: true,
-        });
+        const logs = await pooledLogs(
+          d,
+          route.chainId,
+          `deposits:${account}`,
+          BigInt(route.startBlock),
+          (fromBlock, toBlock) =>
+            rpc.getLogs({
+              address: route.poolVault,
+              event: getAbiItem({ abi: V, name: 'DepositQueued' }),
+              args: { maker: account },
+              fromBlock,
+              toBlock,
+              strict: true,
+            }),
+        );
         return Promise.all(
           logs.map(async ({ args, transactionHash }) => {
             const state = await rpc.readContract({

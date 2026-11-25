@@ -25,6 +25,7 @@ import profile from '../../../docs/v0.2/local-profile.json' with { type: 'json' 
 const manifestPath = await realpath(process.env.POOLED_DEPLOYMENT ?? '');
 const dir = dirname(manifestPath);
 const deployment = parsePooledDeployment(await readFile(manifestPath, 'utf8'));
+assert.equal(deployment.release, 'local-v02-001', 'Select a local deployment');
 const directory = join(dir, 'services');
 await mkdir(directory, { recursive: true, mode: 0o700 });
 const envPath = (role: string) => join(directory, role + '.env');
@@ -91,6 +92,7 @@ await lock.use(async () => {
       buyer: Hex;
       issuedAt: string;
       apiKeys: Record<string, string>;
+      permissionlessKey?: string;
     };
     async function initialize(): Promise<Setup> {
       assert.equal(
@@ -116,6 +118,7 @@ await lock.use(async () => {
         sponsor: generatePrivateKey(),
         buyer: generatePrivateKey(),
         issuedAt: now.toString(),
+        permissionlessKey: randomBytes(32).toString('hex'),
         apiKeys: Object.fromEntries(
           deployment.merchants.map((m) => [
             m.merchantId,
@@ -256,8 +259,11 @@ await lock.use(async () => {
         POOLED_FACILITATOR_KEYS: JSON.stringify(state.apiKeys),
       };
       const db = join(directory, 'facilitator.sqlite');
+      const permissionlessKey =
+        state.permissionlessKey ?? randomBytes(32).toString('hex');
       await writeEnv('facilitator', {
         ...common,
+        POOLED_PERMISSIONLESS_FACILITATOR_KEY: permissionlessKey,
         COORDINATION_DB: db,
         ...Object.fromEntries(
           deployment.routes.map((r) => [
@@ -268,6 +274,7 @@ await lock.use(async () => {
       });
       await writeEnv('merchant', {
         ...common,
+        POOLED_PERMISSIONLESS_FACILITATOR_KEY: permissionlessKey,
         RESOURCE_DB: join(directory, 'payments.sqlite'),
       });
       await writeEnv('treasury', {

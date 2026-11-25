@@ -101,7 +101,7 @@ export async function poolFixture(ctx: TestContext) {
       }),
     );
   }
-  async function observe(route: Route, r: TransactionReceipt) {
+  async function observe(route: Route, r: TransactionReceipt, gas?: bigint) {
     const result: TransactionReceipt[] = [];
     for (const log of r.logs) {
       const [a, b, c, d] = log.topics;
@@ -122,23 +122,26 @@ export async function poolFixture(ctx: TestContext) {
       );
       result.push(
         await confirmed(
-          await system.write.relay([
-            coordinator.address,
-            {
-              chainId: BigInt(route.chainId),
-              contractAddress: log.address,
-              topic0: BigInt(a),
-              topic1: BigInt(b ?? 0),
-              topic2: BigInt(c ?? 0),
-              topic3: BigInt(d ?? 0),
-              data: log.data,
-              blockNumber: log.blockNumber,
-              blockHash: BigInt(log.blockHash),
-              txHash: BigInt(log.transactionHash),
-              logIndex: BigInt(log.logIndex),
-              opCode: 1n,
-            },
-          ]),
+          await system.write.relay(
+            [
+              coordinator.address,
+              {
+                chainId: BigInt(route.chainId),
+                contractAddress: log.address,
+                topic0: BigInt(a),
+                topic1: BigInt(b ?? 0),
+                topic2: BigInt(c ?? 0),
+                topic3: BigInt(d ?? 0),
+                data: log.data,
+                blockNumber: log.blockNumber,
+                blockHash: BigInt(log.blockHash),
+                txHash: BigInt(log.transactionHash),
+                logIndex: BigInt(log.logIndex),
+                opCode: 1n,
+              },
+            ],
+            gas === undefined ? {} : { gas },
+          ),
         ),
       );
     }

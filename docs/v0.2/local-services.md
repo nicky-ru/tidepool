@@ -31,6 +31,34 @@ The 0.01 USDC report purchase takes the strict merchant across the 50 USDC thres
 
 The relay scans only the selected deployment's coordinator requests, registered routers and scoped canonical-token transfers. It delivers callbacks via the local proxy and logs unsuccessful delivery separately in `relay.sqlite`. Debt-blocked delivery calls for funding and an authorized redelivery or reconciliation. A crash after a mined transaction but before its journal entry may redeliver the same effect. The contracts enforce replay protection. Keep the relay journal on the same filesystem as the deployment manifest. Resetting an EVM requires a new deployment.
 
+## Run the services against pooled-testnet-002
+
+Complete Ignition setup and export the public deployment manifest using the [testnet operator runbook](testnet-operator.md). The manifest pins Circle’s Base Sepolia and Unichain Sepolia USDC contracts. The merchant API confirms the router-created custody and the token signing domain before publishing payment options. [Circle USDC contract addresses](https://developers.circle.com/stablecoins/usdc-contract-addresses#testnet)
+
+Export the same `POOLED_DEPLOYMENT`, `POOLED_ENDPOINT_DIRECTORY`, `BASE_SEPOLIA_RPC`, `UNICHAIN_RPC` and `REACTIVE_RPC` in the service terminals. Use the absolute manifest path and create a private endpoint directory for this release. Start the processes below in separate loopback terminals. Keep keys in the service processes.
+
+| Process         | Additional environment                                                                                                                                             |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Facilitator     | `ALLOW_TESTNET_SERVICE=yes`, `SPONSOR_PRIVATE_KEY_84532`, `SPONSOR_PRIVATE_KEY_1301`, `COORDINATION_DB`, `POOLED_PERMISSIONLESS_FACILITATOR_KEY`                   |
+| Merchant API    | Same `POOLED_PERMISSIONLESS_FACILITATOR_KEY` as the facilitator, plus `RESOURCE_DB`                                                                                |
+| Treasury worker | `ALLOW_TESTNET_SERVICE=yes`, `POOLED_OPERATOR_PRIVATE_KEY` matching the manifest, `COORDINATION_DB` pointing to the facilitator database, and `POOLED_TREASURY_DB` |
+| Web             | `POOLED_DEPLOYMENT` and the same HTTPS RPC URLs. Loopback merchant and treasury ports default to 3001 and 3003.                                                    |
+
+Use separate database paths for this release. The facilitator secret is shared by the merchant API and facilitator and must be high entropy. It authenticates merchant scopes without provisioning a key for each wallet.
+
+```sh
+pnpm --filter @reactive402/facilitator dev
+pnpm --filter @reactive402/merchant-api dev
+pnpm --filter @reactive402/merchant-api treasury:pooled-local
+pnpm --filter @reactive402/web dev --host 127.0.0.1
+```
+
+The treasury worker observes public router receipts and uses Reactive's own callback delivery. It verifies factory custody from the canonical router and confirms the current signed mandate before budgeting new work. The per-chain budget includes the snapshot and subsequent settlement, using the current gas price, provider coefficient and surcharge. The worker issues at most one new snapshot, enrollment or standing intent per public scan. Ordinary factory payments and withdrawals leave the Reactive reserve untouched before or after enrollment. [Reactive fee model](https://dev.reactive.network/economy)
+
+For acceptance, connect a funded merchant wallet in `/treasury`, open a vault and publish acceptance for that route. Use the report link with an x402 buyer holding test USDC. The CLI buyer accepts that loopback URL as `RESOURCE_URL` with `PAYMENT_CHAIN_ID`, `BUYER_PRIVATE_KEY` and `ALLOW_TESTNET_PURCHASE=yes`. From a separate LP wallet, queue an exact USDC deposit in `/liquidity` and verify credited shares after the operator closes and prices an epoch. The operator can advance further epochs for queued deposits. Each route seals up to five deposits per epoch. A deposit that misses a minimum or capacity constraint moves behind the remaining queue and can be returned while unsealed.
+
+After the payment, sign the merchant's Sweep mandate and publish the matching treasury preferences from the app. Record the Lasna decision, match ID and both payment-chain router receipts. Compare the merchant and destination USDC transfers with the matched terms. A waiting observation, missing capacity or exhausted reserve blocks new work. Recover existing commitments through the existing decision and delivery paths.
+
 ## Replay the economics example
 
 Run `node scripts/pooled-economics.mjs` to print all inputs and results in integer atomic USDC. This scenario starts with 100 USDC per chain, a 1 USDC retained floor and 50 USDC fills. Each modeled replenishment moves whole 50 USDC batches and costs 0.05 USDC per transfer. It assumes the rail completes immediately. Inputs are illustrative. No bridge transactions or measured commercial costs enter this calculation.

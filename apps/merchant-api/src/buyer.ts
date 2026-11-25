@@ -90,6 +90,13 @@ if (process.argv[1]?.endsWith('/buyer.ts')) {
         (path) => readFile(path, 'utf8'),
         false,
       );
+    if (
+      deployment.release === 'pooled-testnet-002' &&
+      process.env.ALLOW_TESTNET_PURCHASE !== 'yes'
+    )
+      throw new Error(
+        'Set ALLOW_TESTNET_PURCHASE=yes for the public pooled report',
+      );
     const resource = new URL(url);
     if (
       resource.protocol !== 'http:' ||
@@ -97,7 +104,7 @@ if (process.argv[1]?.endsWith('/buyer.ts')) {
     )
       throw new Error('Local pooled buyer requires loopback');
     const merchantId = /^\/merchants\/(0x[0-9a-fA-F]{64})\/report$/.exec(
-      resource.pathname,
+      resource.pathname.replace(/^\/api\/v02(?=\/)/, ''),
     )?.[1] as Hex | undefined;
     if (!merchantId) throw new Error('Choose a merchant report path');
     const acceptance = new PooledAcceptance(

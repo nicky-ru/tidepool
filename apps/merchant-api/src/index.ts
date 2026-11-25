@@ -86,7 +86,9 @@ type MerchantAppOptions = {
       facilitator: RecoverableFacilitatorClient;
     }
   | {
-      merchants: ReadonlyMap<string, MerchantResourceScope>;
+      merchants:
+        | ReadonlyMap<string, MerchantResourceScope>
+        | ((id: string) => MerchantResourceScope | null);
     }
 );
 
@@ -125,7 +127,9 @@ export function createMerchantApp(options: MerchantAppOptions) {
     return (
       legacyScope ??
       ('merchants' in options && typeof id === 'string'
-        ? (options.merchants.get(id.toLowerCase()) ?? null)
+        ? typeof options.merchants === 'function'
+          ? options.merchants(id.toLowerCase())
+          : (options.merchants.get(id.toLowerCase()) ?? null)
         : null)
     );
   }
