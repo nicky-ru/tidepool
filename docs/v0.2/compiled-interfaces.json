@@ -1,0 +1,17 @@
+{
+  "protocolVersion": "0.2",
+  "revision": 1,
+  "interfaces": {
+    "IPoolCoordinator": "7d155b5b0d25b36b2dce9adc73a72debd58ef6ae636d1bb86007ce0638f5ce10",
+    "IPoolRouter": "33c8b884a59c5fd2316c6e4087fd8f4a6f2104505167a38092ff2a1b388cf103",
+    "IShareRegister": "ec53e6adb244b0be2e99736a643c51e9a6168d214aa7b720f0ec336318c7be9c",
+    "PoolProtocol": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "PoolShareRegister": "b8e4177063d6c68b140b2b75240bf4526bb6377a240ac544e0a95abb3d8b2aa7",
+    "IVaultRegistry": "646c8ecba957817f133ae27d82de1d94bb4406be69b139bb118d41adff2f563e",
+    "PoolVault": "8d99ff41f163483beaf1c2f45806beca07133af7e2f17484fd788b8c83ac1536",
+    "PooledCoordinator": "0dd05b5128c9d281156289d88e7d67f0fc6ba8333be8c24c12d5170dc9352876",
+    "PooledRouter": "c399b8fe2670ed4803feb1b3c820a7a8b07e4590ba0038d8a0642fd5154a0c89",
+    "IMandateRegistry": "810b0e197acb3fa4746793e21418b4708faf3266041ba94d6861f40a53a4a464",
+    "TreasuryMandates": "416dd453bbcc6b64f464bbf63f65e96f47dd2f7ae91be09de62741a34b470b3e"
+  }
+}

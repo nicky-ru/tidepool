@@ -55,3 +55,7 @@ Prepared the [local migration instructions](v0.2/README.md) and [living research
 ### Step 1 complete · local cutover
 
 Based on `9b0f863`, the lead accepted revision 1 of the [v0.2 semantic interface](v0.2/interface-manifest.json). The [Step 1 handoff](v0.2/step-01-handoff.md) records the local signing domains, shared fixture, verification and remaining baseline formatting failures. The next gated assignment is Step 2, pooled accounting and contracts.
+
+### Step 2 complete · local pool protocol
+
+Implemented the pooled settlement contracts and share register on three local EVMs. Signed fills reproduce the frozen two-merchant accounting fixture, including an LP exit after both committed legs recover. The [Step 2 handoff](v0.2/step-02-handoff.md) records evidence, the fresh deployment command and the Step 3 entry point. Public v0.2 verification remains pending.

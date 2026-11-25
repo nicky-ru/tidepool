@@ -3,9 +3,24 @@
   "release": "local-v02-001",
   "interfaceManifest": "./interface-manifest.json",
   "networks": [
-    { "name": "baseLocalV02", "role": "payment", "chainId": 31337 },
-    { "name": "unichainLocalV02", "role": "payment", "chainId": 31338 },
-    { "name": "lasnaLocalV02", "role": "coordinator", "chainId": 31339 }
+    {
+      "name": "baseLocalV02",
+      "role": "payment",
+      "chainId": 31337,
+      "port": 9545
+    },
+    {
+      "name": "unichainLocalV02",
+      "role": "payment",
+      "chainId": 31338,
+      "port": 9546
+    },
+    {
+      "name": "lasnaLocalV02",
+      "role": "coordinator",
+      "chainId": 31339,
+      "port": 9547
+    }
   ],
   "pool": {
     "asset": "USDC",

@@ -13,7 +13,12 @@
       "project": ["src/**/*.ts"]
     },
     "packages/contracts": {
-      "entry": ["src/index.ts", "test/**/*.ts", "scripts/dashboard-fixture.ts"],
+      "entry": [
+        "src/index.ts",
+        "test/**/*.ts",
+        "scripts/dashboard-fixture.ts",
+        "scripts/deploy-pooled-local.ts"
+      ],
       "project": [
         "src/**/*.ts",
         "test/**/*.ts",

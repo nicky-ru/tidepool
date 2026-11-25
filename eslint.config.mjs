@@ -14,6 +14,7 @@ export default ts.config(
       '**/playwright-report/**',
       '**/test-results/**',
       'packages/shared/src/abis.ts',
+      'packages/shared/src/v02/abis.ts',
     ],
   },
   js.configs.recommended,

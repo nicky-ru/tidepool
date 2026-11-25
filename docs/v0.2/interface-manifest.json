@@ -732,6 +732,8 @@
     "historicalDeployment": "../../packages/contracts/ignition/deployments/testnet-001/contracts.json",
     "sharedFixture": "../../packages/testkit/src/pooled-cutover.json",
     "fixtureStatus": "Step 1 local accounting scenario",
-    "abiStatus": "Pending contract compilation in the next step. Generate v0.2 artifacts and consumer bindings together, separate from v1."
+    "compiledInterfaces": "./compiled-interfaces.json",
+    "sharedBindings": "@reactive402/shared/pooled",
+    "abiStatus": "Generated from the local v0.2 Solidity build by pnpm generate. The generator checks compiled match tuples against this revision before publishing bindings."
   }
 }

@@ -10,5 +10,6 @@ test-results
 reports
 packages/contracts/vendor
 packages/shared/src/abis.ts
+packages/shared/src/v02/abis.ts
 HANDOFF-MANIFEST.json
 docs/references/Watcher*

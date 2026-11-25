@@ -19,3 +19,5 @@ Start with one shared pool across Base and Unichain local chain equivalents, can
 At each checkpoint record changed assumptions, checks run, outstanding failures, ownership and the next entry point in the session handoff and status log. Keep raw economic observations and unanswered research prompts in the [living data register](open-questions.md). Builders can proceed with labeled local scenario inputs while the research agent collects evidence.
 
 The [Step 1 checkpoint](step-01-handoff.md) links the frozen interface, local profile, accounting fixture and verification results.
+
+The [Step 2 checkpoint](step-02-handoff.md) records the local pool protocol, signed settlement and LP accounting evidence.

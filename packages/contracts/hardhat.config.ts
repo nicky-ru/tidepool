@@ -74,6 +74,12 @@ export default defineConfig({
       ]),
     ),
     ...Object.fromEntries(
+      localProfile.networks.map(({ name, chainId, port }) => [
+        name + 'Rpc',
+        { type: 'http' as const, chainId, url: 'http://127.0.0.1:' + port },
+      ]),
+    ),
+    ...Object.fromEntries(
       Object.entries(testnetNetworks).map(([name, { chainId, rpcEnv }]) => [
         name,
         testnet(chainId, rpcEnv),

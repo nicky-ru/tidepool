@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "hardhat build",
+    "deploy:pooled-local": "hardhat run scripts/deploy-pooled-local.ts",
     "deploy:testnet": "hardhat deploy-testnet",
     "setup:testnet": "hardhat setup-testnet",
     "test": "hardhat test",

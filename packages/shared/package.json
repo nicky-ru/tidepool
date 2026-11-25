@@ -12,6 +12,7 @@
   },
   "exports": {
     ".": "./src/index.ts",
+    "./pooled": "./src/v02/index.ts",
     "./testnet": "./src/testnet.ts",
     "./testnet-server": "./src/testnet-server.ts"
   },
