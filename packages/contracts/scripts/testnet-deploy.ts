@@ -24,6 +24,7 @@ import Router from '../ignition/modules/Router.js';
 
 import { readOptional, writeAtomic } from './testnet-files.js';
 import { deployPooledTestnetStep } from './pooled-testnet-deploy.js';
+import { runPooledOperatorSetup } from './pooled-testnet-run.js';
 import { testnetNetworks, testnetRpc } from './testnet-networks.js';
 
 type Roles = { operator: Address; merchant: Address; maker: Address };
@@ -306,13 +307,20 @@ export default async function deployTask(
   }: { release: string; broadcast: boolean; profile: string; step: string },
   hre: HardhatRuntimeEnvironment,
 ) {
-  if (profile === 'v0.2')
+  if (profile === 'v0.2') {
+    const operator = address(process.env.OPERATOR, 'Operator');
+    if (step === 'operator-setup') {
+      if (!broadcast)
+        throw new Error('Use --broadcast for interactive operator-setup');
+      return runPooledOperatorSetup(hre, { release, operator });
+    }
     return deployPooledTestnetStep(hre, {
       release,
       broadcast,
       step,
-      operator: address(process.env.OPERATOR, 'Operator'),
+      operator,
     });
+  }
   if (profile !== 'v0.1')
     throw new Error('Use --profile v0.1 or --profile v0.2');
   if (step !== 'coordinator') throw new Error('--step requires --profile v0.2');

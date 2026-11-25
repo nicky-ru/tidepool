@@ -57,7 +57,7 @@ type CreationContext = {
   client(network: PooledNetwork): Promise<PooledClient>;
   confirmed(step: CreationStep): Promise<Address>;
   route(network: PaymentChain): { token: Address; callbackProxy: Address };
-  maker(): Address;
+  correctiveOwner(): Address;
 };
 
 export async function planCreation(
@@ -101,11 +101,12 @@ export async function planCreation(
     network === 'baseSepolia' ? 'base-router' : 'unichain-router',
   );
   if (contract === 'PoolVault') return [router, poolId];
-  const owner = step.endsWith('corrective-vault')
-    ? context.maker()
+  const corrective = step.endsWith('corrective-vault');
+  const owner = corrective
+    ? context.correctiveOwner()
     : pooledAddress(process.env.MERCHANT, 'Merchant');
-  if (owner === operator)
-    throw new Error('Vault owner and Operator must be distinct');
+  if (!corrective && owner === operator)
+    throw new Error('Merchant and Operator must be distinct');
   return [owner, router, token];
 }
 

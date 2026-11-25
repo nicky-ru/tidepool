@@ -133,10 +133,17 @@ async function fixture(t: TestContext) {
     step: string,
     broadcast = true,
     override: Partial<typeof services> = {},
+    approval?: () => Promise<boolean>,
   ) =>
     deployPooledTestnetStep(
       hre,
-      { release, step, broadcast, operator },
+      {
+        release,
+        step,
+        broadcast,
+        operator,
+        ...(approval && { approve: approval }),
+      },
       { ...services, ...override },
     );
   const nonce = () =>
@@ -490,7 +497,7 @@ void test(
     const release = 'pooled-testnet-002';
     const reserve = '10000000000000000';
     setInputs(t, {
-      MAKER: f.maker,
+      MAKER: '',
       LASNA_RESERVE_WEI: reserve,
       BASE_RESERVE_WEI: reserve,
       UNICHAIN_RESERVE_WEI: reserve,
@@ -539,6 +546,18 @@ void test(
       }),
       /signer|Operator|account/i,
     );
+    assert.deepEqual(await f.nonce(), unchanged);
+
+    let reviews = 0;
+    const decline = async () => {
+      reviews++;
+      return false;
+    };
+    assert.equal(
+      await f.run(release, 'coordinator', true, {}, decline),
+      undefined,
+    );
+    assert.equal(reviews, 1);
     assert.deepEqual(await f.nonce(), unchanged);
 
     const coordinator = await f.broadcast(release, 'lasna', 'coordinator');
@@ -592,7 +611,7 @@ void test(
       ).contractAddress;
       assert(corrective);
       const vault = await f.chain(name).viem.getContractAt('Vault', corrective);
-      assert.equal(getAddress(await vault.read.owner()), f.maker);
+      assert.equal(getAddress(await vault.read.owner()), f.operator);
       await f.broadcast(release, 'lasna', `register-${prefix}-route`);
       for (const suffix of [
         'admit-pool',
@@ -631,8 +650,9 @@ void test(
       /input|reconcil/i,
     );
     assert.deepEqual(await f.nonce(), funded);
-    process.env.BASE_RESERVE_WEI = reserve;
-    await f.run(release, 'base-fund-router-reserve');
+    delete process.env.BASE_RESERVE_WEI;
+    await f.run(release, 'base-fund-router-reserve', true, {}, decline);
+    assert.equal(reviews, 1);
     assert.deepEqual(await f.nonce(), funded);
 
     await verifyInitialSnapshots(f, release, coordinatorAddress);

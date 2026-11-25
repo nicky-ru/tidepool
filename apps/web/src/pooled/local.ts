@@ -8,6 +8,7 @@ import {
 import { formatUsdc } from '@reactive402/shared';
 import {
   pooledAbis,
+  rpcLogRangeLimit,
   type PooledDeployment,
   type PooledTreasuryView,
 } from '@reactive402/shared/pooled';
@@ -90,6 +91,7 @@ const logHistory = new Map<
     events: readonly unknown[];
   }
 >();
+const logRanges = new Map<number, bigint>();
 
 export async function pooledLogs<Event>(
   d: PooledDeployment,
@@ -117,11 +119,18 @@ export async function pooledLogs<Event>(
     }
   }
   if (next > tip.number) return events;
-  const pageSize = 1_000n;
   while (next <= tip.number) {
+    const pageSize = logRanges.get(chainId) ?? 1_000n;
     const end =
       next + pageSize - 1n < tip.number ? next + pageSize - 1n : tip.number;
-    events.push(...(await read(next, end)));
+    try {
+      events.push(...(await read(next, end)));
+    } catch (error) {
+      const limit = rpcLogRangeLimit(error);
+      if (limit === undefined || limit >= end - next + 1n) throw error;
+      logRanges.set(chainId, limit);
+      continue;
+    }
     next = end + 1n;
   }
   if ((await rpc.getBlock({ blockNumber: tip.number })).hash !== tip.hash)
@@ -142,8 +151,8 @@ export function usd(value: string | bigint | null | undefined) {
 export function shares(value: bigint) {
   return `${formatUsdc(value).replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1')} shares`;
 }
-export function eth(value: string | bigint | null) {
-  return value === null ? 'Unknown' : `${formatEther(BigInt(value))} ETH`;
+export function eth(value: string | bigint | null, unit = 'ETH') {
+  return value === null ? 'Unknown' : `${formatEther(BigInt(value))} ${unit}`;
 }
 export function when(value: string | bigint) {
   return new Date(Number(value) * 1000).toLocaleString(undefined, {
@@ -654,6 +663,7 @@ export function useAction(
       abi: Abi;
       functionName: string;
       args?: readonly unknown[] | undefined;
+      value?: bigint | undefined;
     },
     effect: string,
   ) {
@@ -662,6 +672,7 @@ export function useAction(
       account: signer,
       to: call.address,
       data: encodeFunctionData(call),
+      ...(call.value !== undefined && { value: call.value }),
     };
     const gas = await rpc.estimateGas(transaction);
     const fees =

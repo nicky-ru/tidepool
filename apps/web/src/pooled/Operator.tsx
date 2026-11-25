@@ -102,6 +102,10 @@ function Console(context: PoolContext & { account: Address }) {
   const [pauseReview, setPauseReview] = useState<boolean>();
   const [snapshotChain, setSnapshotChain] = useState(d.routes[0]!.chainId);
   const coordId = d.coordinator.chainId;
+  const nativeUnit = (chainId: number) =>
+    d.release === 'pooled-testnet-002' && chainId === coordId
+      ? 'lREACT'
+      : 'ETH';
   const reserves = view?.feeReserves ?? [];
   const committed =
     view?.intents.filter(
@@ -138,7 +142,11 @@ function Console(context: PoolContext & { account: Address }) {
           kind === 'fundReserve' &&
           (!/^(0|[1-9]\d*)(\.\d{1,18})?$/.test(topUp) || value <= 0n)
         )
-          throw new Error('Enter a positive native ETH amount.');
+          throw new Error('Enter a positive native amount.');
+        const effect =
+          kind === 'fundReserve'
+            ? `Deposit ${eth(value, nativeUnit(target.chainId))} into the Omni reserve for ${target.target}.`
+            : `Use the contract’s native balance to cover provider debt for ${target.target}.`;
         if (target.chainId === coordId) {
           const { coord, registry } = await coordinatorOperator(d, account);
           if (
@@ -152,9 +160,7 @@ function Console(context: PoolContext & { account: Address }) {
               functionName: kind,
               account,
             });
-            return (await wallet.signer(coordId, account)).writeContract(
-              request,
-            );
+            return action.send(wallet, coordId, account, request, effect);
           }
           const { request } = await coord.simulateContract({
             ...registry,
@@ -162,7 +168,7 @@ function Console(context: PoolContext & { account: Address }) {
             value,
             account,
           });
-          return (await wallet.signer(coordId, account)).writeContract(request);
+          return action.send(wallet, coordId, account, request, effect);
         }
         const { rpc, router, route } = await requireRoute(d, target.chainId);
         const operator = await rpc.readContract({
@@ -182,9 +188,7 @@ function Console(context: PoolContext & { account: Address }) {
             functionName: kind,
             account,
           });
-          return (await wallet.signer(target.chainId, account)).writeContract(
-            request,
-          );
+          return action.send(wallet, target.chainId, account, request, effect);
         }
         const { request } = await rpc.simulateContract({
           ...router,
@@ -192,9 +196,7 @@ function Console(context: PoolContext & { account: Address }) {
           value,
           account,
         });
-        return (await wallet.signer(target.chainId, account)).writeContract(
-          request,
-        );
+        return action.send(wallet, target.chainId, account, request, effect);
       },
     );
   }
@@ -235,6 +237,13 @@ function Console(context: PoolContext & { account: Address }) {
       retryEpoch: 'Epoch delivery retried',
       priceEpoch: 'Share epoch pricing',
     }[functionName];
+    const effect = {
+      closeEpoch:
+        'Close the share epoch and request deposit snapshots on both chains.',
+      retryEpoch: 'Request delivery of the current epoch step again.',
+      priceEpoch:
+        'Price the closed epoch and send share allocations to both chains.',
+    }[functionName];
     await action.run(label, coordId, async () => {
       const { coord } = await coordinatorOperator(d, account);
       const { request } = await coord.simulateContract({
@@ -242,7 +251,7 @@ function Console(context: PoolContext & { account: Address }) {
         functionName,
         account,
       });
-      return (await wallet.signer(coordId, account)).writeContract(request);
+      return action.send(wallet, coordId, account, request, effect);
     });
   }
   async function reconcile() {
@@ -455,15 +464,15 @@ function Console(context: PoolContext & { account: Address }) {
                 </div>
                 <div>
                   <dt>Contract balance</dt>
-                  <dd>{eth(r.nativeBalance)}</dd>
+                  <dd>{eth(r.nativeBalance, nativeUnit(r.chainId))}</dd>
                 </div>
                 <div>
                   <dt>Reserve</dt>
-                  <dd>{eth(r.reserve)}</dd>
+                  <dd>{eth(r.reserve, nativeUnit(r.chainId))}</dd>
                 </div>
                 <div>
                   <dt>Debt</dt>
-                  <dd>{eth(r.debt)}</dd>
+                  <dd>{eth(r.debt, nativeUnit(r.chainId))}</dd>
                 </div>
               </dl>
               <Observation value={r.observation} />
@@ -509,7 +518,7 @@ function Console(context: PoolContext & { account: Address }) {
             </p>
             <div className="p02-form">
               <label>
-                Top-up amount (ETH)
+                Top-up amount ({nativeUnit(reservedTarget.chainId)})
                 <input
                   inputMode="decimal"
                   value={topUp}

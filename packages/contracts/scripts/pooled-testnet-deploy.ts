@@ -43,6 +43,7 @@ import {
   configurationSteps,
   correctiveIdentity,
   planConfiguration,
+  reserveVariables,
 } from './pooled-testnet-configuration.js';
 import {
   adoptedSteps,
@@ -63,12 +64,18 @@ const rollups = { baseSepolia, unichainSepolia };
 const adoptedRelease = 'pooled-testnet-001';
 const permissionlessRelease = 'pooled-testnet-002';
 const manifestStep = 'export-manifest';
+const lasnaRpcFeeCap = 10n ** 18n;
 
 type Options = {
   release: string;
   step: string;
   broadcast: boolean;
   operator: Address;
+  approve?: () => Promise<boolean>;
+  requestReserve?: (
+    network: PooledNetwork,
+    balance: bigint,
+  ) => Promise<string | undefined>;
 };
 type Transaction = { account: Address; to?: Address; data: Hex; value: bigint };
 type Services = {
@@ -152,6 +159,7 @@ async function confirmTransaction(
 function guardedProvider(
   provider: EIP1193Provider,
   intent?: Intent,
+  lasnaMaxFeePerGas?: bigint,
 ): EIP1193Provider {
   let submitted = false;
   return {
@@ -166,6 +174,8 @@ function guardedProvider(
             data: Hex;
             value: Hex;
             nonce: Hex;
+            gas: Hex;
+            maxFeePerGas?: Hex;
           },
         ];
         if (
@@ -180,6 +190,16 @@ function guardedProvider(
           throw new Error(
             'Ignition submission differs from the approved step intent',
           );
+        if (lasnaMaxFeePerGas !== undefined) {
+          const fee =
+            tx.maxFeePerGas === undefined ? undefined : BigInt(tx.maxFeePerGas);
+          if (
+            fee === undefined ||
+            fee > lasnaMaxFeePerGas ||
+            BigInt(tx.gas) * fee > lasnaRpcFeeCap
+          )
+            throw new Error('Ignition submission exceeds the Lasna fee cap');
+        }
         submitted = true;
       }
       return provider.request(request);
@@ -189,7 +209,14 @@ function guardedProvider(
 
 export async function deployPooledTestnetStep(
   hre: HardhatRuntimeEnvironment,
-  { release, step, broadcast, operator: requestedOperator }: Options,
+  {
+    release,
+    step,
+    broadcast,
+    operator: requestedOperator,
+    approve,
+    requestReserve,
+  }: Options,
   services?: Services,
 ) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(release))
@@ -324,11 +351,15 @@ export async function deployPooledTestnetStep(
     route,
     requireStep,
     chainId,
-    maker: () => {
-      const maker = pooledAddress(process.env.MAKER, 'Maker');
-      if (maker === operator)
-        throw new Error('Maker and Operator must be distinct');
-      return maker;
+    correctiveOwner: () => {
+      if (release === permissionlessRelease && !process.env.MAKER)
+        return operator;
+      const owner = pooledAddress(process.env.MAKER, 'Corrective vault owner');
+      if (release === adoptedRelease && owner === operator)
+        throw new Error(
+          'Legacy corrective vault owner and Operator must be distinct',
+        );
+      return owner;
     },
     confirmed: (name: string) =>
       confirmed(requireCreationStep(name)).then(({ address }) => address),
@@ -532,6 +563,7 @@ export async function deployPooledTestnetStep(
       IgnitionModuleResult<string>
     >,
     intent?: Intent,
+    lasnaMaxFeePerGas?: bigint,
   ) {
     const signer = connectionCache.get(network) ?? (await openSigner(network));
     connectionCache.set(network, signer);
@@ -540,12 +572,15 @@ export async function deployPooledTestnetStep(
       ignitionModule,
       deploymentParameters: {},
       artifactResolver: resolver,
-      provider: guardedProvider(connection.provider, intent),
+      provider: guardedProvider(connection.provider, intent, lasnaMaxFeePerGas),
       deploymentDir: directory,
       defaultSender: operator,
       accounts,
       disableFeeBumping: true,
       ...(network === 'lasna' && { maxPriorityFeePerGas: 1n }),
+      ...(lasnaMaxFeePerGas !== undefined && {
+        maxFeePerGas: lasnaMaxFeePerGas,
+      }),
     });
     if (result.type !== DeploymentResultType.SUCCESSFUL_DEPLOYMENT)
       throw new Error(errorDeploymentResultToExceptionMessage(result));
@@ -595,12 +630,26 @@ export async function deployPooledTestnetStep(
     const name = network === 'lasna' ? 'Lasna' : rollups[network].name;
     console.log(`${name} (${id}), Operator ${operator}`);
     const directory = journal(network, step);
+    const previous = await readIntent(directory);
     const creationStep = creation ? requireCreationStep(step) : undefined;
     const creationInput = creationStep
       ? await getCreationPlan(creationStep)
       : undefined;
+    let reserveAmount = previous?.value;
+    if (
+      requestReserve &&
+      configuration?.endsWith('-reserve') &&
+      reserveAmount === undefined &&
+      process.env[reserveVariables[network]] === undefined
+    ) {
+      reserveAmount = await requestReserve(
+        network,
+        await reader.getBalance({ address: operator }),
+      );
+      if (reserveAmount === undefined) return;
+    }
     const config = configuration
-      ? await planConfiguration(configuration, context)
+      ? await planConfiguration(configuration, { ...context, reserveAmount })
       : undefined;
     if (exportManifest) await writeManifest();
     if (!creationInput && !config) return;
@@ -623,7 +672,6 @@ export async function deployPooledTestnetStep(
       to: to ?? null,
       value: String(value),
     };
-    const previous = await readIntent(directory);
     if (previous) assertInputs(previous, expected);
     if (creationStep && (previous || (await legacyRecord(creationStep)))) {
       const verified = await confirmed(creationStep);
@@ -663,16 +711,27 @@ export async function deployPooledTestnetStep(
     console.log(
       `${gas} gas estimated, ${price} wei/gas quoted, ${balance} wei available`,
     );
+    const lasnaMaxFeePerGas =
+      network === 'lasna' ? price + price / 10n + 1n : undefined;
+    const estimatedMaxFee = gas * (lasnaMaxFeePerGas ?? price);
+    if (lasnaMaxFeePerGas !== undefined) {
+      console.log(
+        `${lasnaMaxFeePerGas} wei/gas maximum, ${estimatedMaxFee} wei estimated fee ceiling`,
+      );
+      if (estimatedMaxFee > lasnaRpcFeeCap)
+        throw new Error('Deployment exceeds the Lasna RPC transaction fee cap');
+    }
     if (network !== 'lasna') console.log(`${l1Fee} wei estimated L1 data fee`);
     if (value > 0n)
       console.log(
         `${value} wei reserve deposit, separate from transaction fees`,
       );
-    if (balance < value + gas * price + l1Fee)
+    if (balance < value + estimatedMaxFee + l1Fee)
       throw new Error(
         'Operator balance is below the quoted value and transaction fees',
       );
     if (!broadcast) return;
+    if (approve && !(await approve())) return;
 
     // Check the signer and nonce before recording an intent that blocks automatic retry.
     connectionCache.set(network, await openSigner(network));
@@ -703,7 +762,7 @@ export async function deployPooledTestnetStep(
           value,
         );
     try {
-      await runIgnition(network, directory, module, intent);
+      await runIgnition(network, directory, module, intent, lasnaMaxFeePerGas);
     } catch (cause) {
       throw new Error(
         `${step}: Ignition stopped. Reconcile the receipt in ${directory} before retrying`,

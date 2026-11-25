@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { rpcLogRangeLimit } from '@reactive402/shared/pooled';
 import {
   decodeEventLog,
   isAddressEqual,
@@ -71,6 +72,7 @@ export function event<A extends Abi, const N extends ContractEventName<A>>(
 
 export class PooledJournal {
   readonly db: DatabaseSync;
+  private readonly logRanges = new Map<number, bigint>();
   constructor(
     path: string,
     readonly release: Hex,
@@ -192,12 +194,25 @@ export class PooledJournal {
       } else next = block + 1n;
     }
     while (next <= tip.number) {
-      const end = next + 999n < tip.number ? next + 999n : tip.number;
-      const logs = await client.getLogs({
-        address: addresses,
-        fromBlock: next,
-        toBlock: end,
-      });
+      const range = this.logRanges.get(chainId) ?? 1000n;
+      const last = next + range - 1n;
+      const end = last < tip.number ? last : tip.number;
+      let logs: Log[];
+      try {
+        logs = await client.getLogs({
+          address: addresses,
+          fromBlock: next,
+          toBlock: end,
+        });
+      } catch (error) {
+        const limit = rpcLogRangeLimit(error);
+        if (limit === undefined || limit >= end - next + 1n) throw error;
+        this.logRanges.set(chainId, limit);
+        console.log(
+          `Chain ${chainId} log scan reduced to ${limit} blocks per request`,
+        );
+        continue;
+      }
       const blocks = new Map<bigint, Block<bigint, false, 'latest'>>();
       async function row(log: Log): Promise<ScopedLog> {
         if (

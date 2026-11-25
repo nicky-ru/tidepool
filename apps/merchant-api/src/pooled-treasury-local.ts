@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as sleep } from 'node:timers/promises';
 import express from 'express';
 import {
   acceptanceRevisionJournal,
@@ -35,10 +36,17 @@ import {
   type PooledTreasuryActions,
 } from './pooled-treasury.js';
 
+const nextRpcRequest = new Map<number, number>();
 const env = await pooledServiceEnvironment(
   process.env,
   (path) => readFile(path, 'utf8'),
   false,
+  async (chainId) => {
+    const now = Date.now();
+    const start = Math.max(now, nextRpcRequest.get(chainId) ?? now);
+    nextRpcRequest.set(chainId, start + 200);
+    if (start > now) await sleep(start - now);
+  },
 );
 const { deployment, clients, chains, loadEndpoint } = env;
 const { coordinator, deploymentId } = deployment;
@@ -511,17 +519,45 @@ app.use(errors);
 let stopping = false;
 let timer: NodeJS.Timeout | undefined;
 let task: Promise<void> | undefined;
+const pollInterval =
+  deployment.release === 'pooled-testnet-002' ? 12_000 : 1500;
+let delay = pollInterval;
 function tick() {
   task = (async () => {
     try {
       await recoverWrites();
       await worker.synchronize();
       workerError = null;
+      delay = pollInterval;
     } catch (error) {
-      if (workerError === null) console.error(error);
+      const cause = error as {
+        name?: string;
+        shortMessage?: string;
+        message?: string;
+        details?: string;
+      } | null;
+      const rateLimited = /rate limit|\b429\b/i.test(
+        `${cause?.name ?? ''} ${cause?.message ?? ''} ${cause?.details ?? ''}`,
+      );
+      delay = rateLimited ? Math.min(delay * 2, 60_000) : pollInterval;
+      if (workerError !== 'reconciliation_unavailable') {
+        const summary = [
+          cause?.name,
+          cause?.shortMessage ?? cause?.message,
+          cause?.details,
+        ]
+          .filter(Boolean)
+          .map((line) =>
+            line!.split('\n')[0]!.replace(/https?:\/\/\S+/gi, '[RPC URL]'),
+          )
+          .join(' · ');
+        console.error(
+          `Treasury reconciliation failed: ${summary || 'unknown error'}. Retrying in ${delay / 1000}s.`,
+        );
+      }
       workerError = 'reconciliation_unavailable';
     } finally {
-      if (!stopping) timer = setTimeout(tick, 1500);
+      if (!stopping) timer = setTimeout(tick, delay);
     }
   })();
 }

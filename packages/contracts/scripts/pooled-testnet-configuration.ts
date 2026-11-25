@@ -27,7 +27,7 @@ const paymentNetworks = {
 } as const;
 type PaymentChain = keyof typeof paymentNetworks;
 
-const reserveVariables = {
+export const reserveVariables = {
   lasna: 'LASNA_RESERVE_WEI',
   baseSepolia: 'BASE_RESERVE_WEI',
   unichainSepolia: 'UNICHAIN_RESERVE_WEI',
@@ -66,7 +66,8 @@ export interface ConfigurationContext {
   poolId: Hex;
   deploymentId: Hex;
   operator: Address;
-  maker(): Address;
+  reserveAmount?: string | undefined;
+  correctiveOwner(): Address;
   chainId(network: PooledNetwork): number;
   client(network: PooledNetwork): Promise<PooledClient>;
   confirmed(step: CreationStep): Promise<Address>;
@@ -85,11 +86,7 @@ interface ConfigurationTransaction {
 }
 
 export function correctiveIdentity(context: ConfigurationContext) {
-  const owner = context.maker();
-  assert(
-    !isAddressEqual(owner, context.operator),
-    'Maker and Operator must be distinct',
-  );
+  const owner = context.correctiveOwner();
   return {
     owner,
     participantId: keccak256(
@@ -202,7 +199,7 @@ async function assertCorrectiveAdmission(
   assert.equal(target, correctiveTarget, `${route.label} corrective target`);
   assert(
     admitted && participant === participantId,
-    `${route.label} corrective vault is not admitted for Maker`,
+    `${route.label} corrective vault is not admitted for its owner`,
   );
 }
 
@@ -210,9 +207,10 @@ function fundReserve(
   network: PooledNetwork,
   contract: 'PooledCoordinator' | 'PooledRouter',
   payer: Payer,
+  recordedOrReviewedAmount?: string,
 ): ConfigurationTransaction {
   const variable = reserveVariables[network];
-  const input = process.env[variable];
+  const input = process.env[variable] ?? recordedOrReviewedAmount;
   assert(
     input && /^[1-9][0-9]{0,77}$/.test(input),
     `Export ${variable} as a positive integer in wei`,
@@ -286,6 +284,8 @@ const snapshotParameters = parseAbiParameters(
   'uint256 generation, uint256 cash, uint256 free',
 );
 
+export class PendingPoolSnapshotError extends Error {}
+
 async function verifySnapshot(
   context: ConfigurationContext,
   route: Route,
@@ -302,10 +302,10 @@ async function verifySnapshot(
     [route.chainId, vault],
     { blockNumber: lastBlock },
   );
-  assert(
-    ready && generation > 0n,
-    `Pending authenticated ${route.label} ${kind} snapshot for ${vault}`,
-  );
+  if (!ready || generation === 0n)
+    throw new PendingPoolSnapshotError(
+      `Pending authenticated ${route.label} ${kind} snapshot for ${vault}`,
+    );
 
   // Query backwards in bounded ranges. A current generation can supersede the first
   // snapshot after an operator requests reconciliation.
@@ -382,7 +382,7 @@ async function verifyPool(context: ConfigurationContext) {
   ]);
   assertAddress(registered, register.address, 'Lasna pool share register');
   assertAddress(correctiveOwner, owner, 'Lasna corrective vault owner');
-  assert.equal(cap, makerCap, 'Maker share cap');
+  assert.equal(cap, makerCap, 'LP share cap');
   await assertFunded(coordinator, 'Lasna coordinator');
   for (const [index, label] of (['base', 'unichain'] as const).entries()) {
     const route = await paymentRoute(context, label);
@@ -463,7 +463,12 @@ export async function planConfiguration(
   }
   if (step === 'fund-coordinator-reserve') {
     const coordinator = await coordinatorContract(context);
-    return fundReserve('lasna', 'PooledCoordinator', coordinator);
+    return fundReserve(
+      'lasna',
+      'PooledCoordinator',
+      coordinator,
+      context.reserveAmount,
+    );
   }
 
   const label = step.split('-').includes('base') ? 'base' : 'unichain';
@@ -502,7 +507,7 @@ export async function planConfiguration(
         target: router.address,
         method: 'admitCorrective',
         args: [participantId, vault],
-        effect: `Admit corrective vault ${vault} for Maker ${owner}`,
+        effect: `Admit corrective vault ${vault} for owner ${owner}`,
       };
     }
     case 'base-set-corrective-target':
@@ -523,7 +528,12 @@ export async function planConfiguration(
       };
     case 'base-fund-router-reserve':
     case 'unichain-fund-router-reserve':
-      return fundReserve(network, 'PooledRouter', router);
+      return fundReserve(
+        network,
+        'PooledRouter',
+        router,
+        context.reserveAmount,
+      );
     case 'bind-base-pool-vault':
     case 'bind-unichain-pool-vault': {
       const coordinator = await coordinatorContract(context);
@@ -547,7 +557,7 @@ export async function planConfiguration(
         target: coordinator.address,
         method: 'bindCorrective',
         args: [participantId, owner, chainId, vault],
-        effect: `Bind ${label} corrective vault ${vault} for Maker ${owner} on Lasna and request its first snapshot`,
+        effect: `Bind ${label} corrective vault ${vault} for owner ${owner} on Lasna and request its first snapshot`,
         check: () => checkBinding(context, coordinator, route, 'corrective'),
       };
     }

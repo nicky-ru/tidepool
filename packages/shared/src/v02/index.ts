@@ -8,6 +8,17 @@ import {
 import { matchFields, intentFields } from './fields.js';
 export { pooledAbis } from './abis.js';
 
+export function rpcLogRangeLimit(error: unknown) {
+  if (typeof error !== 'object' || error === null || !('details' in error))
+    return undefined;
+  const { details } = error;
+  const limit =
+    typeof details === 'string'
+      ? /eth_getLogs is limited to a ([1-9][0-9]*) range/i.exec(details)?.[1]
+      : undefined;
+  return limit === undefined ? undefined : BigInt(limit);
+}
+
 const matchTuple = { type: 'tuple', components: matchFields } as const;
 export type PooledMatchTerms = AbiParameterToPrimitiveType<typeof matchTuple>;
 const tag = (name: string) =>

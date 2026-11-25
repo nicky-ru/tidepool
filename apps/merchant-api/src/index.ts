@@ -156,12 +156,14 @@ export function createMerchantApp(options: MerchantAppOptions) {
     res.json((await scope.read()).configuration);
   });
   app.get(prefix + '/report', async (req, res, next) => {
+    res.locals.reportStage = 'merchant lookup';
     const scope = scopeFor(req.params.merchantId);
     if (!scope) {
       res.status(404).json({ error: 'merchant_not_found' });
       return;
     }
     const { facilitator } = scope;
+    res.locals.reportStage = 'payment header and cached receipt';
     let payload: PaymentPayload | undefined;
     const header = req.get('payment-signature');
     if (header) {
@@ -212,6 +214,7 @@ export function createMerchantApp(options: MerchantAppOptions) {
         return;
       }
     }
+    res.locals.reportStage = 'read payment configuration';
     const { configuration: exported, body } = await scope.read();
     if (!exported.accepts.length) {
       res.status(503).json({ error: 'no_ready_payment_routes' });
@@ -231,7 +234,9 @@ export function createMerchantApp(options: MerchantAppOptions) {
     server.onAfterSettle(async ({ result }) => {
       if (key) store.settled(key, result);
     });
+    res.locals.reportStage = 'initialize facilitator';
     await server.initialize();
+    res.locals.reportStage = 'prepare payment';
     const middleware = paymentMiddleware(
       {
         ['GET ' + req.path]: {
@@ -259,6 +264,7 @@ export function createMerchantApp(options: MerchantAppOptions) {
       if (requirements)
         store.prepare(key, body, payload, requirements as PaymentRequirements);
     }
+    res.locals.reportStage = 'verify and settle';
     await middleware(req, res, () => {
       res.type('json').send(cached?.body ?? body);
     });
@@ -268,6 +274,13 @@ export function createMerchantApp(options: MerchantAppOptions) {
     if (res.headersSent) {
       next(error);
       return;
+    }
+    if (process.env.LOG_PAYMENT_ERRORS === 'yes' && res.locals.reportStage) {
+      const details = error instanceof Error ? error : undefined;
+      const code = (details as NodeJS.ErrnoException | undefined)?.code;
+      console.warn(
+        `Merchant report failed at ${res.locals.reportStage} (${details?.name ?? 'unknown error'}${code ? ` ${code}` : ''})`,
+      );
     }
     res.status(503).json({ error: 'configuration_or_payment_unavailable' });
   };

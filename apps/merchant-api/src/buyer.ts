@@ -1,4 +1,6 @@
 import { readFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline/promises';
 import {
   PooledAcceptance,
   pooledServiceEnvironment,
@@ -8,11 +10,25 @@ import {
   wrapFetchWithPayment,
   x402Client,
 } from '@x402/fetch';
+import type { PaymentPayload } from '@x402/core/types';
+import {
+  eip3009ABI,
+  isEIP3009Payload,
+  type ExactEvmPayloadV2,
+} from '@x402/evm';
 import { ExactEvmScheme } from '@x402/evm/exact/client';
 import { paymentOptions, PURCHASE_AMOUNT } from '@reactive402/shared';
 import { loadTestnetTreasury } from '@reactive402/shared/testnet-server';
 import { privateKeyToAccount } from 'viem/accounts';
-import { isHash, type Address, type Hex } from 'viem';
+import {
+  formatUnits,
+  getAddress,
+  isHash,
+  parseSignature,
+  type Address,
+  type Hex,
+  type PublicClient,
+} from 'viem';
 
 interface ExpectedPayment {
   asset: Address;
@@ -33,6 +49,7 @@ export async function buyReport(
   chainId: number,
   key: Hex,
   expectedPayment?: ExpectedPayment,
+  review?: (payment: PaymentPayload) => Promise<void>,
 ) {
   const network = `eip155:${chainId}` as const;
   const client = new x402Client().register(
@@ -64,7 +81,60 @@ export async function buyReport(
       ),
     );
   }
+  if (review)
+    client.onAfterPaymentCreation(({ paymentPayload }) =>
+      review(paymentPayload),
+    );
   return wrapFetchWithPayment(fetch, client)(url);
+}
+
+async function reviewSponsorship(
+  rpc: PublicClient,
+  sponsor: Address,
+  payment: PaymentPayload,
+) {
+  const payload = payment.payload as ExactEvmPayloadV2;
+  if (!isEIP3009Payload(payload))
+    throw new Error('Expected a USDC authorization');
+  const { authorization: auth, signature } = payload;
+  if (!signature) throw new Error('Expected a signed USDC authorization');
+  const sig = parseSignature(signature);
+  const gas = await rpc.estimateContractGas({
+    account: sponsor,
+    address: getAddress(payment.accepted.asset),
+    abi: eip3009ABI,
+    functionName: 'transferWithAuthorization',
+    args: [
+      getAddress(auth.from),
+      getAddress(auth.to),
+      BigInt(auth.value),
+      BigInt(auth.validAfter),
+      BigInt(auth.validBefore),
+      auth.nonce,
+      sig.v !== undefined ? Number(sig.v) : sig.yParity + 27,
+      sig.r,
+      sig.s,
+    ],
+  });
+  console.log(
+    `Settlement network ${payment.accepted.network}, sponsor ${sponsor}`,
+  );
+  console.log(
+    `Transfer ${formatUnits(BigInt(auth.value), 6)} USDC from ${auth.from} to vault ${auth.to}`,
+  );
+  console.log(`${gas} gas estimated, facilitator gas limit 200000`);
+  if (gas > 200_000n)
+    throw new Error('Estimated gas exceeds facilitator gas limit');
+  const ui = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const answer = await Promise.race([
+      ui.question('Submit the x402 purchase? [y/N] '),
+      once(ui, 'close').then(() => ''),
+    ]);
+    if (!/^y(es)?$/i.test(answer.trim())) throw new Error('Purchase declined');
+  } finally {
+    ui.close();
+  }
 }
 if (process.argv[1]?.endsWith('/buyer.ts')) {
   const url = process.env.RESOURCE_URL ?? 'http://127.0.0.1:3001/report';
@@ -82,6 +152,12 @@ if (process.argv[1]?.endsWith('/buyer.ts')) {
     throw new Error('Supply disposable BUYER_PRIVATE_KEY locally');
   const testnet = await loadTestnetTreasury();
   let expected: ExpectedPayment | undefined;
+  let review: ((payment: PaymentPayload) => Promise<void>) | undefined;
+  const reviewSponsor = process.env.BUYER_REVIEW_SPONSOR;
+  if (reviewSponsor && (!process.env.POOLED_DEPLOYMENT || !process.stdin.isTTY))
+    throw new Error(
+      'Purchase review requires a pooled deployment and an interactive terminal',
+    );
   if (process.env.POOLED_DEPLOYMENT) {
     if (testnet) throw new Error('Choose one deployment');
     const { deployment, clients, loadEndpoint } =
@@ -117,6 +193,13 @@ if (process.argv[1]?.endsWith('/buyer.ts')) {
       ({ network }) => network === `eip155:${chainId}`,
     );
     if (!route) throw new Error('Merchant payment chain is unavailable');
+    if (reviewSponsor) {
+      const rpc = clients.get(chainId)!;
+      if ((await rpc.getChainId()) !== chainId)
+        throw new Error('Purchase review RPC has the wrong chain');
+      const sponsor = getAddress(reviewSponsor);
+      review = (payment) => reviewSponsorship(rpc, sponsor, payment);
+    }
     expected = {
       asset: route.asset,
       payTo: route.payTo,
@@ -140,7 +223,7 @@ if (process.argv[1]?.endsWith('/buyer.ts')) {
       domain: route.extra,
     };
   }
-  const response = await buyReport(url, chainId, key as Hex, expected);
+  const response = await buyReport(url, chainId, key as Hex, expected, review);
   console.log(response.status, await response.text());
   if (!response.ok) {
     process.exitCode = 1;

@@ -516,6 +516,7 @@ export async function pooledServiceEnvironment(
   env: Record<string, string | undefined>,
   read: (path: string) => Promise<string>,
   requireKeys = true,
+  beforePublicRpcRequest?: (chainId: number) => Promise<void>,
 ) {
   const manifest = env.POOLED_DEPLOYMENT;
   const endpointDirectory = env.POOLED_ENDPOINT_DIRECTORY;
@@ -601,7 +602,17 @@ export async function pooledServiceEnvironment(
       id,
       createPublicClient({
         chain,
-        transport: http(undefined, { timeout: 10000, retryCount: 0 }),
+        transport: http(undefined, {
+          timeout: 10000,
+          retryCount: 0,
+          ...(beforePublicRpcRequest &&
+            deployment.release === 'pooled-testnet-002' && {
+              onFetchRequest: async () => {
+                await beforePublicRpcRequest(id);
+                return undefined;
+              },
+            }),
+        }),
       }),
     ]),
   );

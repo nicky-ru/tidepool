@@ -1,6 +1,6 @@
 # v0.2 testnet operator setup
 
-Use Node 24.22.1 and pnpm 11.25.0. Export the public `OPERATOR` address and the HTTPS URLs in `REACTIVE_RPC`, `BASE_SEPOLIA_RPC`, and `UNICHAIN_RPC`. The `MAKER` address identifies the existing corrective-transfer participant. Broadcasts load the funded Operator from Hardhat’s encrypted `TESTNET_OPERATOR_PRIVATE_KEY` configuration. [Wallet and keystore setup](../testnet-wallet-runbook.md#5-configure-the-ignition-signer)
+Use Node 24.22.1 and pnpm 11.25.0. Export the public `OPERATOR` address and the HTTPS URLs in `REACTIVE_RPC`, `BASE_SEPOLIA_RPC`, and `UNICHAIN_RPC`. On `pooled-testnet-002` the Operator owns the corrective vaults by default. The `MAKER` override is only needed to preserve setups created for a separate corrective owner. Merchants and LPs join through the web app. Broadcasts load the funded Operator from Hardhat’s encrypted `TESTNET_OPERATOR_PRIVATE_KEY` configuration. [Wallet and keystore setup](../testnet-wallet-runbook.md#5-configure-the-ignition-signer)
 
 ```sh
 pnpm --filter @reactive402/contracts deploy:testnet --profile v0.2 \
@@ -9,12 +9,19 @@ pnpm --filter @reactive402/contracts deploy:testnet --profile v0.2 \
 
 Use the same command with the selected step. Preflight reads the deployment receipts and network reference, estimates the transaction, and prints the chain, signer, expected effect and fees. On Base Sepolia and Unichain Sepolia, review the separate L1 data fee estimate. Add `--broadcast` after reviewing the quote to submit the selected transaction. Lasna keeps its 1 wei tip. Automatic fee bumps are disabled.
 
+To complete `pooled-testnet-002` in one terminal session, run the interactive operator setup.
+
+```sh
+pnpm --filter @reactive402/contracts deploy:testnet --profile v0.2 \
+  --release pooled-testnet-002 --step operator-setup --broadcast
+```
+
+The runner checks confirmed receipts and prompts `Broadcast this transaction? [y/N]` only for a new transaction, after showing its quote. If a new reserve step has no configured amount, enter it in ETH or lREACT when prompted. To stop, decline the transaction or leave the reserve amount blank. Rerun the same command to resume. After the last transaction, the runner checks authenticated snapshots and exports the manifest.
+
 ## Operator step order
 
 | Order | Step                                                                                                         | Chain                                 |
 | ----- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------- |
-| Order | Step                                                                                                         | Chain                                 |
-| ---   | ---                                                                                                          | ---                                   |
 | 1     | `coordinator`, `share-register`                                                                              | Lasna                                 |
 | 2     | `base-router`, `unichain-router`, `base-pool-vault`, `unichain-pool-vault`                                   | Respective payment chain              |
 | 3     | `register-pool`, `register-base-route`, `register-unichain-route`, `configure-share-limits`                  | Lasna                                 |
