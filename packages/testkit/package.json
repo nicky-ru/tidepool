@@ -11,7 +11,8 @@
     "@reactive402/config-ts": "workspace:*"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./pooled-cutover.json": "./src/pooled-cutover.json"
   },
   "dependencies": {
     "@reactive402/shared": "workspace:*"

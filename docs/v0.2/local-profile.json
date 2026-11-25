@@ -1,0 +1,16 @@
+{
+  "protocolVersion": "0.2",
+  "release": "local-v02-001",
+  "interfaceManifest": "./interface-manifest.json",
+  "networks": [
+    { "name": "baseLocalV02", "role": "payment", "chainId": 31337 },
+    { "name": "unichainLocalV02", "role": "payment", "chainId": 31338 },
+    { "name": "lasnaLocalV02", "role": "coordinator", "chainId": 31339 }
+  ],
+  "pool": {
+    "asset": "USDC",
+    "decimals": 6,
+    "chainIds": [31337, 31338],
+    "maxConcurrentFills": 1
+  }
+}

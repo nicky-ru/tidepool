@@ -51,3 +51,7 @@ Lasna wallet actions estimate the exact call and pass the gas limit, the larger 
 ## v0.2 migration handoff
 
 Prepared the [local migration instructions](v0.2/README.md) and [living research register](v0.2/open-questions.md). Implementation and v0.2 verification are pending.
+
+### Step 1 complete · local cutover
+
+Based on `9b0f863`, the lead accepted revision 1 of the [v0.2 semantic interface](v0.2/interface-manifest.json). The [Step 1 handoff](v0.2/step-01-handoff.md) records the local signing domains, shared fixture, verification and remaining baseline formatting failures. The next gated assignment is Step 2, pooled accounting and contracts.

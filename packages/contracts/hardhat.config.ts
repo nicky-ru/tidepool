@@ -5,6 +5,7 @@ import nodeTest from '@nomicfoundation/hardhat-node-test-runner';
 import ignitionViem from '@nomicfoundation/hardhat-ignition-viem';
 import keystore from '@nomicfoundation/hardhat-keystore';
 import { testnetNetworks } from './scripts/testnet-networks.js';
+import localProfile from '../../docs/v0.2/local-profile.json' with { type: 'json' };
 
 const compiler = {
   version: '0.8.29',
@@ -66,6 +67,12 @@ export default defineConfig({
   solidity: { profiles: { default: compiler, production: compiler } },
   networks: {
     hardhatMainnet: { type: 'edr-simulated', chainType: 'l1' },
+    ...Object.fromEntries(
+      localProfile.networks.map(({ name, chainId }) => [
+        name,
+        { type: 'edr-simulated' as const, chainId },
+      ]),
+    ),
     ...Object.fromEntries(
       Object.entries(testnetNetworks).map(([name, { chainId, rpcEnv }]) => [
         name,

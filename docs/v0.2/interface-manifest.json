@@ -1,0 +1,737 @@
+{
+  "schema": "reactive402.protocol-boundary",
+  "protocolVersion": "0.2",
+  "revision": 1,
+  "artifactKind": "semantic-interface",
+  "environment": {
+    "profile": "local-profile.json",
+    "release": "local-v02-001",
+    "network": "local",
+    "baseChainId": "31337",
+    "unichainChainId": "31338",
+    "coordinatorChainId": "31339",
+    "deploymentId": "Unique bytes32 per fresh deployment and embedded in write domains. Select an explicit deployment manifest produced from that deployment.",
+    "registry": "Immutable canonical token, router and callback proxy per payment chain, pinned coordinator, system and funding providers. Merchant and pool vault bindings are immutable once admitted.",
+    "legacyWriteAccess": false,
+    "balanceMigration": false
+  },
+  "wireTypes": {
+    "uint256": "Unsigned EVM integer, bigint in TypeScript, canonical decimal string in JSON; reject out-of-range values.",
+    "address": "20-byte EVM address, nonzero for accounts and contract identities; compare by bytes.",
+    "bytes32": "32-byte hex value. Identity keys are nonzero unless the record explicitly permits absence.",
+    "usdcAtomic": "uint256. One USDC = 1000000; arithmetic in atomic units.",
+    "sharesAtomic": "uint256. Bootstrap mints one share unit per accepted atomic USDC unit.",
+    "seconds": "uint256 Unix seconds from the chain responsible for a deadline; service wall time is supplemental.",
+    "chainId": "uint256 restricted to selected deployment. Derive x402 network as eip155:<decimal chain ID>.",
+    "effectId": "Stable semantic identity for applying an effect exactly once; unique in its deployment, effect kind and scope.",
+    "recordNotation": "In record field maps a ? suffix means optional, [] means ordered array and named types refer to other records or their wire aliases."
+  },
+  "identities": {
+    "participant": ["deploymentId", "participantId"],
+    "merchant": ["deploymentId", "merchantId"],
+    "pool": ["deploymentId", "poolId"],
+    "route": ["deploymentId", "chainId"],
+    "merchantVault": ["deploymentId", "merchantId", "chainId", "vault"],
+    "poolVault": ["deploymentId", "poolId", "chainId", "vault"],
+    "correctiveVault": ["deploymentId", "participantId", "chainId", "vault"],
+    "position": ["deploymentId", "poolId", "positionId"],
+    "policy": ["deploymentId", "merchantId", "policyRevision"],
+    "intent": [
+      "deploymentId",
+      "participantId",
+      "sourceChainId",
+      "sourceVault",
+      "intentNonce"
+    ],
+    "match": ["deploymentId", "matchId"],
+    "leg": ["deploymentId", "matchId", "side", "chainId"],
+    "epoch": ["deploymentId", "poolId", "epochId"],
+    "deposit": ["deploymentId", "poolId", "depositId"],
+    "exit": ["deploymentId", "poolId", "exitId"],
+    "exitClaim": ["deploymentId", "poolId", "exitId", "chainId"],
+    "operatorFeePayable": [
+      "deploymentId",
+      "poolId",
+      "matchId",
+      "sourceChainId"
+    ],
+    "replenishment": ["deploymentId", "poolId", "replenishmentId"],
+    "observedLog": ["deploymentId", "chainId", "transactionHash", "logIndex"],
+    "participantRule": "Merchant ownership and an LP position may resolve to the same participant and wallet. Neither assignment grants the other's asset permissions."
+  },
+  "records": {
+    "Participant": {
+      "participantId": "bytes32",
+      "wallet": "address"
+    },
+    "Merchant": {
+      "merchantId": "bytes32",
+      "participantId": "bytes32",
+      "owner": "address"
+    },
+    "Pool": {
+      "poolId": "bytes32",
+      "chainIds": "chainId[]",
+      "epochId": "uint256",
+      "shareSupply": "sharesAtomic"
+    },
+    "VaultRef": {
+      "subjectId": "bytes32",
+      "kind": "MERCHANT|POOL|CORRECTIVE",
+      "chainId": "chainId",
+      "token": "address",
+      "router": "address",
+      "vault": "address"
+    },
+    "AcceptanceRoute": {
+      "merchantId": "bytes32",
+      "endpointId": "bytes32",
+      "acceptanceRevision": "uint256",
+      "chainId": "chainId",
+      "network": "string",
+      "token": "address",
+      "tokenName": "string",
+      "tokenVersion": "string",
+      "payTo": "address",
+      "amount": "usdcAtomic",
+      "maxTimeoutSeconds": "uint256",
+      "readiness": "UNREGISTERED|INITIALIZING|READY|NEEDS_RECONCILIATION",
+      "observation": "Observation"
+    },
+    "TreasuryPolicy": {
+      "merchantId": "bytes32",
+      "policyRevision": "uint256",
+      "poolId": "bytes32",
+      "destinationsInPreferenceOrder": "chainId[]",
+      "allowRetainLocally": "boolean",
+      "sources": "SourcePolicy[]",
+      "expiresAt": "seconds",
+      "paused": "boolean"
+    },
+    "SourcePolicy": {
+      "sourceChainId": "chainId",
+      "sourceVault": "address",
+      "operatingFloor": "usdcAtomic",
+      "accumulationThreshold": "usdcAtomic",
+      "grossLot": "usdcAtomic",
+      "minimumNetPayout": "usdcAtomic",
+      "maximumTotalFee": "usdcAtomic"
+    },
+    "Origin": {
+      "chainId": "chainId",
+      "emitter": "address",
+      "blockNumber": "uint256",
+      "blockHash": "bytes32",
+      "transactionHash": "bytes32",
+      "logIndex": "uint256",
+      "blockTimestamp": "seconds?"
+    },
+    "Observation": {
+      "status": "KNOWN|PENDING|UNAVAILABLE|STALE|UNCERTAIN",
+      "generation": "uint256",
+      "origin": "Origin?",
+      "observedAt": "seconds?",
+      "expiresAt": "seconds?",
+      "reason": "string?"
+    },
+    "InventorySignal": {
+      "poolId": "bytes32",
+      "chainId": "chainId",
+      "free": "usdcAtomic",
+      "targetRevision": "uint256",
+      "enterScarcityBelow": "usdcAtomic",
+      "exitScarcityAtOrAbove": "usdcAtomic",
+      "scarce": "boolean",
+      "observation": "Observation"
+    },
+    "PolicyEvaluation": {
+      "merchantId": "bytes32",
+      "policyRevision": "uint256",
+      "source": "VaultRef",
+      "outcome": "QUOTE|RETAIN|WAIT",
+      "reason": "string",
+      "observation": "Observation"
+    },
+    "MerchantBalance": {
+      "vault": "VaultRef",
+      "cash": "usdcAtomic",
+      "reserved": "usdcAtomic",
+      "free": "usdcAtomic",
+      "observation": "Observation"
+    },
+    "PoolBalance": {
+      "vault": "VaultRef",
+      "cash": "usdcAtomic",
+      "provisionalSource": "usdcAtomic",
+      "pendingDeposits": "usdcAtomic",
+      "unsolicitedCash": "usdcAtomic",
+      "payoutReserved": "usdcAtomic",
+      "exitClaims": "usdcAtomic",
+      "operatorFeesPayable": "usdcAtomic",
+      "replenishmentReserved": "usdcAtomic",
+      "otherLiabilities": "usdcAtomic",
+      "free": "usdcAtomic",
+      "observation": "Observation"
+    },
+    "NativeFunding": {
+      "chainId": "chainId",
+      "account": "address",
+      "provider": "address?",
+      "kind": "COORDINATOR|CALLBACK_ROUTER|FACILITATOR_SPONSOR",
+      "nativeBalance": "uint256",
+      "providerReserve": "uint256?",
+      "outstandingDebt": "uint256?",
+      "observation": "Observation"
+    },
+    "Position": {
+      "poolId": "bytes32",
+      "positionId": "bytes32",
+      "participantId": "bytes32",
+      "shareBalance": "sharesAtomic",
+      "lockedShares": "sharesAtomic"
+    },
+    "Deposit": {
+      "depositId": "bytes32",
+      "poolId": "bytes32",
+      "positionId": "bytes32",
+      "depositor": "address",
+      "chainId": "chainId",
+      "sourceVault": "address?",
+      "token": "address",
+      "poolVault": "address",
+      "amount": "usdcAtomic",
+      "minimumShares": "sharesAtomic",
+      "state": "QUEUED|SEALED|ADMITTED|RETURNED",
+      "epochId": "uint256?",
+      "mintedShares": "sharesAtomic?",
+      "receipt": "Origin"
+    },
+    "BasketLeg": {
+      "chainId": "chainId",
+      "token": "address",
+      "poolVault": "address",
+      "recipient": "address",
+      "amount": "usdcAtomic"
+    },
+    "Exit": {
+      "exitId": "bytes32",
+      "poolId": "bytes32",
+      "positionId": "bytes32",
+      "shares": "sharesAtomic",
+      "minimumBasket": "BasketLeg[]",
+      "state": "QUEUED|UNLOCKED|ALLOCATED|PAID",
+      "epochId": "uint256?",
+      "claims": "BasketLeg[]"
+    },
+    "EpochChainClose": {
+      "chainId": "chainId",
+      "openingCash": "usdcAtomic",
+      "closingCash": "usdcAtomic",
+      "availableCash": "usdcAtomic",
+      "realizedPoolFees": "usdcAtomic",
+      "operatorFeesPayable": "usdcAtomic",
+      "priorExitClaims": "usdcAtomic",
+      "expenses": "usdcAtomic",
+      "realizedLosses": "usdcAtomic",
+      "barrier": "Observation"
+    },
+    "Epoch": {
+      "poolId": "bytes32",
+      "epochId": "uint256",
+      "state": "OPEN|CLOSING|CLOSED|APPLIED",
+      "availableCashByChain": "EpochChainClose[]",
+      "nav": "usdcAtomic",
+      "supply": "sharesAtomic",
+      "postFlowSupply": "sharesAtomic?"
+    },
+    "Replenishment": {
+      "replenishmentId": "bytes32",
+      "poolId": "bytes32",
+      "source": "VaultRef",
+      "destination": "VaultRef",
+      "railId": "bytes32",
+      "maximumPrincipal": "usdcAtomic",
+      "maximumCost": "usdcAtomic",
+      "sent": "usdcAtomic",
+      "received": "usdcAtomic",
+      "actualCost": "usdcAtomic",
+      "realizedLoss": "usdcAtomic",
+      "state": "APPROVED|IN_TRANSIT|RECONCILED|IMPAIRED"
+    },
+    "LegReceipt": {
+      "matchId": "bytes32",
+      "side": "SOURCE|DESTINATION",
+      "chainId": "chainId",
+      "vault": "address",
+      "token": "address",
+      "recipient": "address",
+      "amount": "usdcAtomic",
+      "state": "PREPARED|REJECTED|CANCELLED|COMMITTED_UNPAID|PAID",
+      "receipt": "Origin"
+    },
+    "TerminalReceipt": {
+      "matchId": "bytes32",
+      "decision": "COMMIT|CANCEL",
+      "state": "COMPLETED|CANCELLED",
+      "source": "LegReceipt",
+      "destination": "LegReceipt",
+      "decisionReceipt": "Origin",
+      "sourceAllocationReceipt": "Origin?",
+      "terminalReceipt": "Origin"
+    }
+  },
+  "quoteAndMatch": {
+    "id": "keccak256(abi.encode(keccak256(bytes('Reactive402.Match.v2')), MatchTerms))",
+    "tupleEncoding": "Solidity ABI tuple in listed order; no packed encoding. Use the exact same terms and ID on both chains, all retries and all status queries.",
+    "orderedTuple": [
+      ["deploymentId", "bytes32"],
+      ["coordinatorChainId", "uint256"],
+      ["coordinator", "address"],
+      ["poolId", "bytes32"],
+      ["merchantId", "bytes32"],
+      ["participantId", "bytes32"],
+      ["authorizationKind", "uint8"],
+      ["authorizationDigest", "bytes32"],
+      ["intentNonce", "uint256"],
+      ["policyRevision", "uint256"],
+      ["sourceChainId", "uint256"],
+      ["sourceRouter", "address"],
+      ["sourceToken", "address"],
+      ["sourceVault", "address"],
+      ["sourcePoolVault", "address"],
+      ["sourceOperatingFloor", "uint256"],
+      ["destinationChainId", "uint256"],
+      ["destinationRouter", "address"],
+      ["destinationToken", "address"],
+      ["destinationPoolVault", "address"],
+      ["destinationRecipient", "address"],
+      ["operatorRecipient", "address"],
+      ["grossDebit", "uint256"],
+      ["netCredit", "uint256"],
+      ["operatorFee", "uint256"],
+      ["poolFee", "uint256"],
+      ["quoteExpiresAt", "uint256"],
+      ["prepareDeadline", "uint256"]
+    ],
+    "authorizationKinds": {
+      "0": "MANUAL_INTENT, signed source-router digest; policyRevision = 0.",
+      "1": "STANDING_POLICY, digest of the authoritative coordinator policy and one generated intent; policyRevision > 0.",
+      "2": "CORRECTIVE, signed source-router digest for a participant-funded corrective vault; merchantId and policyRevision = 0."
+    },
+    "quoteTermsDigest": "keccak256(abi.encode(keccak256(bytes('Reactive402.Quote.v2')), MatchTerms)) with only authorizationDigest replaced by bytes32(0) in that tuple.",
+    "standingAuthorizationDigest": "For kind 1, keccak256(abi.encode(keccak256(bytes('Reactive402.PolicyIntent.v2')), quoteTermsDigest)). The coordinator authenticates the merchant's stored policy at the bound revision and validates all terms before issuing the intent. A hash alone grants no authority.",
+    "validation": [
+      "Distinct approved chains; verify local chain, router, canonical token and vault identities, coordinator chain/address, deployment and admitted payer and pool.",
+      "Bind actual source recipient to sourcePoolVault, destination payout to destinationRecipient and fee payable to operatorRecipient.",
+      "Require grossDebit > 0, netCredit > 0, grossDebit = netCredit + operatorFee + poolFee; the total fee is operatorFee + poolFee.",
+      "Enforce the authorization's route, limits, revisions, destination recipient and expiry with exact terms. Set quoteExpiresAt <= prepareDeadline <= authorization expiry. Open strictly before quoteExpiresAt; routers may prepare strictly before prepareDeadline, and the coordinator may commit strictly before prepareDeadline only after both exact prepares. After commitment these deadlines confer no refund authority.",
+      "One fill per intent. Rejections and cancellations never free a nonce for reuse; later work requires a new intent. The source-vault lock spans pools.",
+      "Corrective fills must improve scoped inventory direction and use participant-funded custody exclusively. They use the same reservation, decision and recovery rules. They create no merchant receipt or LP share position."
+    ]
+  },
+  "signingContexts": {
+    "buyerPayment": {
+      "mechanism": "x402 v2 exact EVM, EIP-3009 TransferWithAuthorization",
+      "chain": "Selected merchant acceptance chain",
+      "wallet": "Buyer, authorizing from its own token balance",
+      "verifyingContract": "Canonical USDC on that chain",
+      "domain": [
+        "verified token name",
+        "verified token version",
+        "chainId",
+        "token address"
+      ],
+      "check": "Verify the on-chain domain separator; bind from, payTo, exact atomic value, validity and nonce. Confirm merchant acceptance independently of any treasury policy."
+    },
+    "facilitatorSettlement": {
+      "mechanism": "Durably tracked EVM transaction",
+      "chain": "Same acceptance chain as buyer authorization",
+      "wallet": "Configured sponsor for the chain",
+      "to": "Canonical USDC",
+      "check": "Fingerprint the merchant, endpoint and exact accepted route. Deduplicate spend by deployment, chain, token, payer and authorization nonce across merchants. Reuse raw bytes after uncertain submission; allocate transaction nonces by chain and sponsor."
+    },
+    "manualTreasuryIntent": {
+      "mechanism": "EIP-712 typed data",
+      "wallet": "Registered merchant or corrective source-vault owner",
+      "domain": {
+        "name": "Reactive402 Treasury Intent",
+        "version": "2",
+        "chainId": "sourceChainId",
+        "verifyingContract": "sourceRouter"
+      },
+      "primaryType": "TreasuryIntent",
+      "orderedFields": [
+        ["deploymentId", "bytes32"],
+        ["coordinatorChainId", "uint256"],
+        ["coordinator", "address"],
+        ["merchantId", "bytes32"],
+        ["poolId", "bytes32"],
+        ["participantId", "bytes32"],
+        ["authorizationKind", "uint8"],
+        ["sourceChainId", "uint256"],
+        ["sourceToken", "address"],
+        ["sourceVault", "address"],
+        ["destinationChainId", "uint256"],
+        ["destinationToken", "address"],
+        ["destinationRecipient", "address"],
+        ["grossDebitCap", "uint256"],
+        ["minimumNetPayout", "uint256"],
+        ["maximumTotalFee", "uint256"],
+        ["expiresAt", "uint256"],
+        ["intentNonce", "uint256"],
+        ["quoteTermsDigest", "bytes32"]
+      ],
+      "check": "Validate the registered source owner and rederive quoteTermsDigest from exact terms. Use the EIP-712 digest as authorizationDigest. Merchant ID is zero only for kind CORRECTIVE. Relayers may submit the signed intent and matching terms to the coordinator, without acquiring custody powers. A changed manual quote requires a new signature."
+    },
+    "acceptanceAndPolicy": {
+      "mechanism": "EVM transaction with explicit merchant scope and expected prior revision",
+      "chain": "Coordinator chain",
+      "wallet": "Merchant owner",
+      "to": "Coordinator acceptance or policy entry point, respectively",
+      "check": "Bind deployment, merchant, revision, destinations, limits and validity. Standing intents are generated from authenticated authoritative policy state, with unique source-vault nonces and no facilitator authority."
+    },
+    "merchantWithdrawal": {
+      "mechanism": "EVM transaction",
+      "chain": "Merchant vault chain",
+      "wallet": "Merchant owner",
+      "to": "Merchant vault or its pinned router entry point",
+      "check": "Bind merchant vault, token, recipient and exact amount; run a local free-balance check."
+    },
+    "lpDepositOrReturn": {
+      "mechanism": "EVM transaction; preceding bounded token approval only when required",
+      "chain": "Selected deposit vault chain",
+      "wallet": "Funding LP, or merchant vault owner for a separately authorized contribution",
+      "to": "Local deposit/return entry point; USDC for allowance",
+      "check": "Bind pool, position, depositor, token, pool vault, amount and minimum shares. Return only the pending deposit to its bound funding account or merchant vault."
+    },
+    "lpExitRequest": {
+      "mechanism": "EVM transaction",
+      "chain": "Authoritative share register on coordinator chain",
+      "wallet": "Position owner",
+      "to": "Pool share register entry point",
+      "check": "Bind pool, position, request nonce, shares, chain-specific minimum basket and fixed recipients."
+    },
+    "localClaim": {
+      "mechanism": "EVM transaction",
+      "chain": "Chain holding the established entitlement",
+      "wallet": "Bound beneficiary or operator with explicit recovery capability",
+      "to": "Pinned local claim entry point",
+      "check": "Resolve claim by stable identity; transfer only the stored token and amount to its stored recipient."
+    },
+    "operatorActions": {
+      "mechanism": "EVM transaction",
+      "chain": "Coordinator chain for admission, pause, decision retry, status or epoch actions; holder's chain for local funding/debt",
+      "wallet": "Operator with the matching scoped capability",
+      "to": "Pinned coordinator or local contract/funding provider for the selected action",
+      "check": "Bind deployment, scope, target and exact amount or action ID. Never replace parties, recipients or a decision."
+    },
+    "walletPreflight": "Before each signature check active chain, account, selected deployment and target, authority, amount, recipient, applicable revision, freshness and expiry. If account or chain changes, clear the previous signing context and get explicit user consent before switching."
+  },
+  "accounting": {
+    "localAuthority": "Reserve in one local transaction against actual token cash minus every applicable obligation. For a standing policy bind the registered source operating floor to the quote. At prepare the source must retain that floor after reserving gross and the destination must retain its inventory floor after reserving net.",
+    "merchantFree": "cash - reserved; reserved includes prepared and committed unpaid once.",
+    "poolFree": "cash - provisionalSource - pendingDeposits - unsolicitedCash - payoutReserved - exitClaims - operatorFeesPayable - replenishmentReserved - otherLiabilities.",
+    "bucketRule": "Buckets subtracted from cash are disjoint. A committed unpaid payout remains in payoutReserved and is not an extra cash deduction. In-transit assets are tracked separately and are excluded from cash and free. If cash falls below obligations, expose the deficit and block new pricing/reservations.",
+    "preFunding": "Subscribe to canonical scoped observations before requesting a baseline. Pre-funded merchant vaults reconcile to actual merchant cash. Unattributed pool cash is quarantined, and share issuance requires admitted, authenticated deposits.",
+    "barrier": "Freeze new economic reservations and get authenticated fresh snapshots covering all admitted activity. Preserve uncertainty across generation changes; reconcile duplicates and reordered observations against origin positions and the latest covering watermark.",
+    "provisionalGross": "Source payout G enters provisionalSource. Keep outside available pool cash and pricing. Destination pays N from its already reserved cash. After both PAID reports reconcile, allocate G on source exactly once into G - O owned cash and O operator payable, and acknowledge the allocation before terminal completion.",
+    "operatorFee": "After source allocation, pay O once from the source vault liability. Receipt of USDC is separate from facilitator billing and gas reserves.",
+    "epochPricing": {
+      "bootstrap": "Mint one share unit per admitted atomic USDC unit only in a separate bootstrap epoch with no earlier outstanding claims.",
+      "nav": "Sum available per-chain reconciled cash at nominal parity. Stop pricing with any outstanding match, in-transit replenishment, unresolved deficit, material parity impairment, or uncovered barrier.",
+      "deposit": "Use pre-flow NAV and supply for every admission. floor(amount * supply / nav); enforce minimum shares and reject zero shares. Apply capacity and concentration caps, scarce-side target first and receipt order otherwise. Keep queued deposits segregated and returnable. Locally seal each priced candidate against return and authenticate that seal before minting. Unseal rejected candidates back to QUEUED. Stop admissions at zero NAV with outstanding shares.",
+      "exit": "Lock shares once; price against the same pre-flow snapshot. Floor each chain's available cash * exiting shares / supply. Enforce per-chain minima; burn and allocate immutable local claims in one share-register decision. Amounts reserved for exit are excluded from subsequent pricing even while delivery is pending.",
+      "rounding": "Retain dust with the pool. If all priced shares exit, distribute the remaining distributable atomic units by largest remainder independently per chain, tie by exit ID. Complete prior exit claims before a separate bootstrap.",
+      "apply": "Keep affected vaults gated for new operations until the final epoch allocation has been applied and acknowledged. Recovery and previously established claims continue; queue deposits separately."
+    },
+    "replenishment": "Simulation only in this sprint. Bind same-pool endpoints, approved rail and maximum principal/cost. Track principal in transit separately and record authenticated arrival, realized costs and losses exactly once.",
+    "bookkeepingEffects": "Journal actor, deployment, pool or merchant, chain, canonical token, amount, effect ID and authenticated receipt. One external transfer, fee, expense, gain or loss is recognized once."
+  },
+  "permissions": [
+    {
+      "principal": "Public",
+      "scope": "Pool and payment-route discovery",
+      "allows": [
+        "read published inventory with provenance",
+        "read published merchant acceptance options"
+      ]
+    },
+    {
+      "principal": "Merchant owner",
+      "scope": "Its merchant ID and vaults",
+      "allows": [
+        "configure acceptance",
+        "publish or pause treasury policy",
+        "authorize one treasury intent",
+        "withdraw local free USDC",
+        "claim fixed entitlements"
+      ]
+    },
+    {
+      "principal": "LP owner",
+      "scope": "Its participant positions and deposit/exit records",
+      "allows": [
+        "deposit separately authorized USDC",
+        "request return before admission",
+        "request and lock exit shares",
+        "claim its finalized basket"
+      ]
+    },
+    {
+      "principal": "Corrective source owner",
+      "scope": "Its separately funded corrective source vault",
+      "allows": [
+        "fund its corrective source vault",
+        "withdraw local free USDC",
+        "authorize an inventory-improving fill",
+        "claim fixed entitlements"
+      ]
+    },
+    {
+      "principal": "Operator",
+      "scope": "Assigned deployment, pool or chain capability",
+      "allows": [
+        "admit approved infrastructure and participants",
+        "pause new work",
+        "request epoch close",
+        "fund or clear provider debt",
+        "trigger recorded-decision recovery",
+        "request authenticated status",
+        "trigger a fixed local claim"
+      ]
+    },
+    {
+      "principal": "Pinned coordinator via pinned callback proxy",
+      "scope": "Registered local router and exact operation",
+      "allows": [
+        "prepare admitted terms",
+        "deliver recorded commit or cancel",
+        "apply reconciled completion allocation",
+        "request authenticated reports",
+        "apply finalized epoch decisions"
+      ]
+    },
+    {
+      "principal": "Pinned system caller",
+      "scope": "Coordinator event delivery",
+      "allows": [
+        "report matching chain, emitter, topic, token, vault and effect identity"
+      ]
+    },
+    {
+      "principal": "Facilitator sponsor",
+      "scope": "Admitted x402 spend on its configured acceptance chain",
+      "allows": [
+        "verify buyer authorization",
+        "sponsor exact x402 settlement",
+        "recover a durable payment receipt"
+      ]
+    }
+  ],
+  "stateMachines": {
+    "decision": {
+      "states": ["NONE", "COMMIT", "CANCEL"],
+      "rule": "Write once from NONE. Both authenticated prepares before deadline allow COMMIT. A rejection or deadline permits CANCEL before COMMIT. No operation reverses either durable decision."
+    },
+    "match": {
+      "states": [
+        "PREPARING",
+        "COMMITTED",
+        "FINALIZING",
+        "COMPLETED",
+        "CANCELLING",
+        "CANCELLED"
+      ],
+      "terminal": ["COMPLETED", "CANCELLED"],
+      "rule": "Retain the pool slot until both paid legs plus source allocation reconcile or both cancellation acknowledgments/tombstones reconcile."
+    },
+    "routerLeg": {
+      "states": [
+        "UNKNOWN",
+        "PREPARED",
+        "REJECTED",
+        "CANCELLED",
+        "COMMITTED_UNPAID",
+        "PAID"
+      ],
+      "rule": "CANCEL at UNKNOWN makes a durable tombstone. COMMIT requires PREPARED. A failed committed transfer retains immutable payee and amount. Repeat delivery or claim cannot move funds twice."
+    }
+  },
+  "events": {
+    "envelope": {
+      "deploymentId": "bytes32",
+      "effectId": "bytes32",
+      "origin": "Origin"
+    },
+    "authentication": "Verify the pinned system for coordinator inputs, the scoped chain/emitter/topic and complete exact records, and the pinned proxy plus injected coordinator for callbacks. The event envelope is normalized from authenticated receipt metadata and scoped storage; ERC-20 Transfer does not carry a protocol ID. Log identity deduplicates transport; semantic effect ID deduplicates state/money across fresh status or retry receipts. Block hash detects conflicting origins; invalidate and reconcile uncertainty. Chain-local causal positions are not compared across chains.",
+    "definitions": {
+      "VaultAdmitted": {
+        "origin": "local router",
+        "data": ["VaultRef"],
+        "meaning": "Immutable scoped vault binding; a fresh subscribed snapshot establishes readiness."
+      },
+      "AcceptanceUpdated": {
+        "origin": "coordinator",
+        "data": ["merchantId", "endpointId", "acceptanceRevision", "routes"],
+        "meaning": "Changes admission for new x402 spends only."
+      },
+      "PolicyUpdated": {
+        "origin": "coordinator",
+        "data": ["TreasuryPolicy"],
+        "meaning": "Changes authority for future matches; existing admitted terms are frozen."
+      },
+      "ScopePaused": {
+        "origin": "coordinator",
+        "data": ["scope", "scopeId", "paused", "actor"],
+        "meaning": "Stops eligible new work in scope, with acceptance and existing recovery independent."
+      },
+      "VaultSnapshot": {
+        "origin": "local router",
+        "data": [
+          "VaultRef",
+          "MerchantBalance|PoolBalance",
+          "generation",
+          "requestId"
+        ],
+        "meaning": "Fresh authenticated cash and obligations with a chain-local watermark. A snapshot is evidence, rather than a money movement."
+      },
+      "Transfer": {
+        "origin": "canonical token",
+        "data": ["from", "to", "value"],
+        "meaning": "Evidence of local cash movement. Classify only matched admitted/effect-confirmed transfers as a deposit, fill, fee, exit or replenishment."
+      },
+      "IntentOpened": {
+        "origin": "coordinator",
+        "data": ["intent identity", "authorizationDigest"],
+        "meaning": "Registers a bounded intent and source-vault lock."
+      },
+      "MatchOpened": {
+        "origin": "coordinator",
+        "data": ["matchId", "MatchTerms"],
+        "meaning": "Freezes full terms and allocates the pool economic slot before prepare callbacks."
+      },
+      "LegReported": {
+        "origin": "local router",
+        "data": ["LegReceipt", "generation", "requestId?"],
+        "meaning": "Reports exact local status, including from a recovery query. PAID evidence does not itself initiate a second transfer."
+      },
+      "DecisionRecorded": {
+        "origin": "coordinator",
+        "data": ["matchId", "decision"],
+        "meaning": "Authoritative irrevocable decision, independent of actual delivery."
+      },
+      "SourceAllocated": {
+        "origin": "source router",
+        "data": [
+          "matchId",
+          "poolId",
+          "sourcePoolVault",
+          "grossDebit",
+          "operatorFee",
+          "poolFee",
+          "operatorRecipient"
+        ],
+        "meaning": "Recognizes owned cash and the source operator fee payable once."
+      },
+      "MatchFinalized": {
+        "origin": "coordinator",
+        "data": ["TerminalReceipt"],
+        "meaning": "Reconciled terminal status; releases the pool slot and source-vault lock."
+      },
+      "FeeCollected": {
+        "origin": "source router",
+        "data": ["operatorFeePayable identity", "recipient", "amount"],
+        "meaning": "Pays the bound operator and reduces the local liability once."
+      },
+      "DepositQueued": {
+        "origin": "local router",
+        "data": ["Deposit"],
+        "meaning": "Cash held for the depositor outside free inventory and NAV."
+      },
+      "DepositSealed": {
+        "origin": "local router",
+        "data": ["depositId", "epochId"],
+        "meaning": "Acknowledges a queued deposit is no longer independently returnable while this epoch prices it."
+      },
+      "DepositUnsealed": {
+        "origin": "local router",
+        "data": ["depositId", "epochId"],
+        "meaning": "Restores the returnable queued state for a candidate that was not admitted."
+      },
+      "DepositReturned": {
+        "origin": "local router",
+        "data": ["depositId", "recipient", "amount"],
+        "meaning": "Returns an unadmitted deposit once."
+      },
+      "ExitQueued": {
+        "origin": "share register",
+        "data": ["Exit"],
+        "meaning": "Locks shares without allocating any cash claim."
+      },
+      "ExitUnlocked": {
+        "origin": "share register",
+        "data": ["exitId", "shares", "reason"],
+        "meaning": "Releases shares of an unallocated exit request."
+      },
+      "EpochClosed": {
+        "origin": "share register",
+        "data": ["Epoch"],
+        "meaning": "Closes a snapshot at authenticated barriers with pre-flow NAV and supply."
+      },
+      "DepositAdmitted": {
+        "origin": "share register",
+        "data": ["depositId", "epochId", "positionId", "mintedShares"],
+        "meaning": "Mints once at the closed epoch's common pre-flow price."
+      },
+      "ExitAllocated": {
+        "origin": "share register",
+        "data": ["exitId", "epochId", "burnedShares", "claims"],
+        "meaning": "Burns locked shares and authorizes immutable per-chain claims in one ledger decision."
+      },
+      "EpochAllocationApplied": {
+        "origin": "local router",
+        "data": ["poolId", "epochId", "generation"],
+        "meaning": "Acknowledges applicable admission and exit liabilities locally; permits reopening after all routes reconcile."
+      },
+      "ExitClaimPaid": {
+        "origin": "local router",
+        "data": ["exitClaim identity", "recipient", "amount"],
+        "meaning": "Pays that chain's claim once. Other chain claims are independent."
+      },
+      "ReplenishmentRecorded": {
+        "origin": "coordinator with approved local route receipts",
+        "data": ["Replenishment"],
+        "meaning": "Records approved bounds, principal in transit, authenticated arrival and actual costs/losses once."
+      }
+    }
+  },
+  "recovery": {
+    "decisionDelivery": {
+      "condition": "A durable decision or bound allocation exists without delivery evidence on the target chain.",
+      "action": "Inspect native balance, reserves and debt independently; fund or cover debt as needed and redeliver the same stored authorized payload.",
+      "effect": "The original decision and terms are kept; any valid outstanding local transition applies once."
+    },
+    "localTransfer": {
+      "condition": "Authenticated local state is COMMITTED_UNPAID or a finalized local claim is unpaid.",
+      "action": "Call the local claim entry point with the exact entitlement ID.",
+      "effect": "Only the bound amount/token/recipient can be paid, once. Any failure preserves the entitlement."
+    },
+    "missingReceipt": {
+      "condition": "An expected authenticated status, accounting or terminal receipt is missing or uncertain.",
+      "action": "Request fresh authenticated status and scoped balance snapshot with current generation and receipt provenance.",
+      "effect": "Reconciles authoritative evidence and advances the observed state; this action does not initiate a payment."
+    }
+  },
+  "serialization": {
+    "pool": "One economic settlement slot per pool for fills or replenishment; closing epochs gate new reservations until their allocations reconcile. Existing payable claims remain live.",
+    "sourceVault": "One open intent per merchant source vault across pools.",
+    "liveness": "Measure head-of-line time, count and duration of blocked intents/exits and reserved principal. A stalled epoch may delay pricing indefinitely. Model canonical receipts and eventual funded callback delivery without a settlement-time guarantee."
+  },
+  "compatibility": {
+    "legacyAbiManifest": "../interface-manifest.json",
+    "historicalDeployment": "../../packages/contracts/ignition/deployments/testnet-001/contracts.json",
+    "sharedFixture": "../../packages/testkit/src/pooled-cutover.json",
+    "fixtureStatus": "Step 1 local accounting scenario",
+    "abiStatus": "Pending contract compilation in the next step. Generate v0.2 artifacts and consumer bindings together, separate from v1."
+  }
+}

@@ -1,0 +1,74 @@
+{
+  "profile": "local-v02-001",
+  "unit": "atomicUSDC",
+  "base": 31337,
+  "unichain": 31338,
+  "opening": {
+    "lp1Base": "100000000",
+    "lp1Unichain": "100000000",
+    "lp2Unichain": "100045000",
+    "merchant1Base": "50000000",
+    "merchant2Unichain": "25000000"
+  },
+  "bootstrap": {
+    "provider": "lp1",
+    "base": "100000000",
+    "unichain": "100000000",
+    "shares": "200000000"
+  },
+  "forward": {
+    "merchant": "merchant1",
+    "sourceChainId": 31337,
+    "destinationChainId": 31338,
+    "grossDebit": "50000000",
+    "netCredit": "49880000",
+    "operatorFee": "30000",
+    "poolFee": "90000"
+  },
+  "admission": {
+    "provider": "lp2",
+    "chainId": 31338,
+    "deposit": "100045000",
+    "preFlowNav": "200090000",
+    "preFlowSupply": "200000000",
+    "shares": "100000000"
+  },
+  "reverse": {
+    "merchant": "merchant2",
+    "sourceChainId": 31338,
+    "destinationChainId": 31337,
+    "grossDebit": "25000000",
+    "netCredit": "24940000",
+    "operatorFee": "15000",
+    "poolFee": "45000"
+  },
+  "stalledAfterReverseSourcePaid": {
+    "basePoolCash": "149970000",
+    "basePayoutReserved": "24940000",
+    "baseFree": "125030000",
+    "unichainPoolCash": "175165000",
+    "unichainProvisionalSource": "25000000",
+    "unichainFree": "150165000",
+    "lp2LockedShares": "100000000",
+    "outstandingShares": "300000000",
+    "exitClaimsAllocated": false
+  },
+  "exitAfterRecovery": {
+    "provider": "lp2",
+    "baseDistributable": "125030000",
+    "unichainDistributable": "175150000",
+    "sharesBurned": "100000000",
+    "baseClaim": "41676666",
+    "unichainClaim": "58383333"
+  },
+  "closingAfterAllClaimsPaid": {
+    "poolBase": "83353334",
+    "poolUnichain": "116766667",
+    "merchant1Unichain": "49880000",
+    "merchant2Base": "24940000",
+    "operatorBase": "30000",
+    "operatorUnichain": "15000",
+    "lp2Base": "41676666",
+    "lp2Unichain": "58383333"
+  }
+}

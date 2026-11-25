@@ -17,3 +17,5 @@ Read the root builder instructions and [v0.1 entry point](../START-HERE.md), the
 Start with one shared pool across Base and Unichain local chain equivalents, canonical six-decimal USDC on each, and Reactive coordination modeled on Lasna. Allow multiple merchants and LPs. Keep chain identifiers explicit throughout. Treat Ethereum as a separately priced future pool candidate. Keep Refill, buyer discounts, agent rewards, production deployment and automatic bridge execution outside this sprint. Test scarce-side liquidity delivery by a participant through the same bounded two-leg settlement path.
 
 At each checkpoint record changed assumptions, checks run, outstanding failures, ownership and the next entry point in the session handoff and status log. Keep raw economic observations and unanswered research prompts in the [living data register](open-questions.md). Builders can proceed with labeled local scenario inputs while the research agent collects evidence.
+
+The [Step 1 checkpoint](step-01-handoff.md) links the frozen interface, local profile, accounting fixture and verification results.
