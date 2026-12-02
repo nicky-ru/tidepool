@@ -44,16 +44,28 @@ export default function PooledApp() {
     0,
   );
   const deployment = config.value;
-  const treasury = useRead(deployment?.deploymentId, async () => {
-    const view = await get<PooledTreasuryView>('/treasury');
-    if (
-      view.deploymentId !== deployment?.deploymentId ||
-      view.poolId !== deployment.pool.poolId ||
-      view.unit !== 'usdcAtomic'
-    )
-      throw new Error('Treasury observations belong to another deployment.');
-    return view;
-  });
+  const poolDetail =
+    entry === 'pools' && !!scope && scope === deployment?.pool.poolId;
+  const needsTreasury =
+    operator ||
+    poolDetail ||
+    (entry === 'treasury' &&
+      scope !== 'vaults' &&
+      scope !== 'withdraw' &&
+      scope !== 'receipts');
+  const treasury = useRead(
+    needsTreasury ? deployment?.deploymentId : undefined,
+    async () => {
+      const view = await get<PooledTreasuryView>('/treasury');
+      if (
+        view.deploymentId !== deployment?.deploymentId ||
+        view.poolId !== deployment.pool.poolId ||
+        view.unit !== 'usdcAtomic'
+      )
+        throw new Error('Treasury observations belong to another deployment.');
+      return view;
+    },
+  );
   const view = treasury.value;
   const disconnected = !wallet.account;
   const knownWalletNetwork =
@@ -102,7 +114,11 @@ export default function PooledApp() {
     content = (
       <>
         <PageHead
-          eyebrow={operator ? 'Operator workspace' : 'Liquidity network'}
+          {...(operator
+            ? { eyebrow: 'Operator workspace' }
+            : entry === 'liquidity' || entry === 'treasury'
+              ? { eyebrow: 'Liquidity network' }
+              : {})}
           title={
             operator
               ? 'Operator console'
@@ -174,7 +190,7 @@ export default function PooledApp() {
   else content = <Pools {...context} />;
 
   const treasuryHome = entry === 'treasury' && !scope;
-  const treasuryStatus = context && (
+  const treasuryStatus = context && needsTreasury && !poolDetail && (
     <StateStrip>
       <span>
         {stale

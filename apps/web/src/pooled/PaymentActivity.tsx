@@ -22,6 +22,7 @@ interface Payment {
   transactionHash: Hash;
   vault: Address;
   amount: string;
+  service?: string;
 }
 interface ReceiptKey {
   chainId: number;
@@ -168,6 +169,7 @@ export function PaymentActivity(scope: ReceiptScope) {
 export function PaymentReceiptDetail(props: ReceiptScope & ReceiptKey) {
   const read = usePayments(props, props);
   const row = read.value?.[0];
+  const service = typeof row?.service === 'string' ? row.service.trim() : '';
   return (
     <>
       <a href="/treasury#recent-payments" className="p02-inline-link">
@@ -184,6 +186,12 @@ export function PaymentReceiptDetail(props: ReceiptScope & ReceiptKey) {
           <>
             <Chip tone="ready">Paid</Chip>
             <dl className="p02-summary">
+              {service && (
+                <div>
+                  <dt>Paid for</dt>
+                  <dd>{service}</dd>
+                </div>
+              )}
               <div>
                 <dt>Amount received</dt>
                 <dd>{usd(row.amount)}</dd>

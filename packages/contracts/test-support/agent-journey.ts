@@ -116,8 +116,37 @@ await withPooledBrowser(async (f) => {
     const row = db.prepare('SELECT state FROM run WHERE id=1').get();
     db.close();
     const { job } = JSON.parse(String(row?.state)) as {
-      job: { jobId: string; accessToken: string };
+      job: {
+        jobId: string;
+        accessToken: string;
+        paymentReceipt: { network: string; transaction: string };
+      };
     };
+    const serviceVault = await chain.reader.readContract({
+      ...router,
+      functionName: 'merchantVault',
+      args: [m.merchantId],
+    });
+    const receiptUrl = new URL(
+      `/api/v02/merchants/${m.merchantId}/receipts`,
+      f.appUrl,
+    );
+    const list = await fetch(receiptUrl);
+    assert.equal(list.status, 200);
+    const expectedReceipt = {
+      chainId: base.chainId,
+      transactionHash: job.paymentReceipt.transaction.toLowerCase(),
+      vault: serviceVault,
+      amount: '10000',
+      service: 'Tidepool treasury setup',
+    };
+    assert.equal(job.paymentReceipt.network, `eip155:${base.chainId}`);
+    assert.deepEqual((await list.json()).receipts, [expectedReceipt]);
+    const detail = await fetch(
+      receiptUrl.href + `/${base.chainId}/${expectedReceipt.transactionHash}`,
+    );
+    assert.equal(detail.status, 200);
+    assert.deepEqual((await detail.json()).receipts, [expectedReceipt]);
     const statusUrl = new URL(
       '/api/v02/treasury-setups/' + job.jobId,
       f.appUrl,

@@ -101,7 +101,10 @@ export function mountSetupRoutes(
     CREATE TABLE IF NOT EXISTS agent_setup_steps(
       job TEXT NOT NULL, step TEXT NOT NULL, evidence TEXT NOT NULL,
       chain_receipt TEXT UNIQUE, PRIMARY KEY(job,step)
-    );`);
+    );
+    CREATE INDEX IF NOT EXISTS agent_setup_receipt_scope ON agent_setups(
+      deployment, json_extract(quote, '$.fee.extra.merchantId')
+    ) WHERE receipt IS NOT NULL AND json_valid(quote);`);
   function load(id: unknown): StoredJob {
     if (typeof id !== 'string' || !isHash(id))
       throw new CheckoutError(404, 'unknown_setup');

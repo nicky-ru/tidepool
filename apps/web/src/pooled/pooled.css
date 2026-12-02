@@ -298,8 +298,7 @@ button:not(:disabled) {
 .p02-shell .p02-text-button:hover:not(:disabled) {
   background: var(--soft);
 }
-.p02-panel,
-.p02-pool-card {
+.p02-panel {
   display: grid;
   align-content: start;
   gap: 15px;
@@ -320,43 +319,75 @@ button:not(:disabled) {
 .p02-panel-subtitle {
   font-size: 0.82rem;
 }
-.p02-pool-list {
-  display: grid;
-  max-width: 840px;
+.p02-pools-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
 }
-.p02-pool-card {
-  gap: 23px;
+.p02-pools-table th,
+.p02-pools-table td {
+  padding: clamp(9px, 2vw, 22px);
+  text-align: end;
+  overflow-wrap: anywhere;
 }
-.p02-pool-card-head {
-  display: flex;
-  align-items: center;
-  gap: 13px;
-  flex-wrap: wrap;
+.p02-pools-table th:first-child {
+  width: 44%;
+  text-align: start;
 }
-.p02-pool-card-head > .p02-chip {
-  margin-inline-start: auto;
-}
-.p02-icon-tile {
-  display: grid;
-  place-items: center;
-  color: var(--accent);
+.p02-pools-table thead th {
   background: var(--soft);
-  border: 1px solid var(--line);
-  width: 49px;
-  height: 49px;
-  border-radius: 13px;
+  color: var(--accent-deep);
+  font-weight: 650;
 }
-.p02-pool-card-foot {
+.p02-pools-table thead th:first-child {
+  border-start-start-radius: 9px;
+}
+.p02-pools-table thead th:last-child {
+  border-start-end-radius: 9px;
+}
+.p02-pools-table tbody tr:nth-child(even) {
+  background: var(--paper);
+}
+.p02-pools-table tbody tr:is(:hover, :focus-within) {
+  background: #eaf3fa;
+}
+.p02-pools-table tbody :is(th, td) {
+  border-bottom: 1px solid var(--line);
+}
+.p02-pools-table tbody small {
+  display: block;
+  font-weight: 450;
+}
+.p02-pool-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 1.05rem;
+  font-weight: 680;
+}
+.p02-pool-name svg {
+  color: var(--accent);
+  flex: none;
+}
+.p02-pool-status {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 15px;
   flex-wrap: wrap;
+  gap: 5px 10px;
+  margin-top: 6px;
 }
-.p02-pool-card-foot p {
-  font-size: 0.82rem;
+@media (max-width: 550px) {
+  .p02-pool-name {
+    font-size: 0.9rem;
+  }
+  .p02-pool-name svg {
+    display: none;
+  }
+  .p02-pools-table td strong {
+    display: block;
+  }
 }
-.p02-card-balances,
 .p02-buckets,
 .p02-two-col,
 .p02-form-grid,
@@ -365,23 +396,6 @@ button:not(:disabled) {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
-}
-.p02-card-chain {
-  display: grid;
-  gap: 5px;
-  justify-items: start;
-  background: var(--ground);
-  padding: 16px;
-  border-radius: 10px;
-}
-.p02-card-chain strong {
-  font-size: clamp(1.2rem, 3vw, 1.8rem);
-  letter-spacing: -0.045em;
-  overflow-wrap: anywhere;
-}
-.p02-card-chain > span:not(.p02-chain) {
-  color: var(--muted);
-  font-size: 0.8rem;
 }
 .p02-chain,
 .p02-chip {
@@ -638,7 +652,8 @@ button:not(:disabled) {
   font-weight: 650;
   padding-inline: 4px;
 }
-.p02-form :is(input, select):not([type='checkbox']) {
+.p02-form input:not([type='checkbox']),
+.p02-select > select {
   width: 100%;
   min-width: 0;
   background: #fff;
@@ -647,6 +662,32 @@ button:not(:disabled) {
   padding: 9px 10px;
   min-height: 42px;
   font-weight: 450;
+}
+.p02-select {
+  display: block;
+  position: relative;
+}
+.p02-select > select {
+  appearance: none;
+  padding-inline-end: 32px;
+}
+.p02-select::after {
+  content: '';
+  position: absolute;
+  inset-inline-end: 13px;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-70%) rotate(45deg);
+  pointer-events: none;
+}
+.p02-field-with-help {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  min-width: 0;
 }
 .p02-form input[type='checkbox'] {
   accent-color: var(--accent);
@@ -916,6 +957,7 @@ button:not(:disabled) {
   }
   .p02-buckets,
   .p02-control-forms,
+  .p02-form-grid,
   .p02-summary-wide {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -960,25 +1002,6 @@ button:not(:disabled) {
 }
 .p02-checkout-controls label {
   width: min(100%, 17rem);
-}
-.p02-checkout-select {
-  position: relative;
-}
-.p02-checkout-controls .p02-checkout-select select {
-  appearance: none;
-  padding-inline-end: 32px;
-}
-.p02-checkout-select::after {
-  content: '';
-  position: absolute;
-  inset-inline-end: 13px;
-  top: 50%;
-  width: 7px;
-  height: 7px;
-  border: solid currentColor;
-  border-width: 0 1.5px 1.5px 0;
-  transform: translateY(-70%) rotate(45deg);
-  pointer-events: none;
 }
 .p02-checkout-settings {
   display: grid;

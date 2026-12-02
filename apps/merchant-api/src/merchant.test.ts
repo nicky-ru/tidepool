@@ -239,10 +239,113 @@ test('paid report history scopes receipts, deduplicates replays and finds older 
     {
       chainId,
       transactionHash: hash(1),
+      service: 'Merchant treasury report',
       amount: requirement.amount,
       vault: requirement.payTo,
     },
   ]);
   expect(detail(chainId, hash(24))).toEqual([]);
   expect(detail(chainId + 1, hash(1))).toEqual([]);
+});
+
+test('merchant receipts include settled setup fees after quote expiry and keep private orders scoped', () => {
+  const store = new SqliteResourceStore(':memory:');
+  cleanup.push(() => store.close());
+  const network = 'eip155:31337';
+  const deploymentId = 'deployment';
+  const merchantId = 'fee-recipient';
+  const vault = '0x' + 'ab'.repeat(20);
+  const otherVault = '0x' + 'cd'.repeat(20);
+  const hash = (id: number) => '0x' + id.toString(16).padStart(64, '0');
+  const fee = {
+    network,
+    payTo: vault,
+    amount: '10000',
+    extra: { merchantId, deploymentId, endpointId: 'treasury-setup' },
+  };
+  const receipt = (id: number): SettleResponse => ({
+    success: true,
+    network,
+    transaction: hash(id),
+  });
+  // Two pre-upgrade reports have no recorded times.
+  for (const id of [1, 2]) {
+    store.db.prepare('INSERT INTO resources VALUES (?, ?, ?, ?, 1)').run(
+      String(id),
+      JSON.stringify({
+        schema: 'reactive402.merchant-report.v2',
+        deploymentId,
+        merchantId,
+      }),
+      '{}',
+      JSON.stringify(fee),
+    );
+    store.settled(String(id), receipt(id));
+  }
+  store.db.exec('DELETE FROM report_receipt_times');
+  expect(
+    store.paidReceipts(deploymentId, merchantId).map((r) => r.transactionHash),
+  ).toEqual([hash(2), hash(1)]);
+  store.db.exec(
+    'CREATE TABLE agent_setups(deployment TEXT, quote TEXT, receipt TEXT)',
+  );
+  const add = (
+    charge: typeof fee,
+    result: ReturnType<typeof receipt> | null,
+    deployment = deploymentId,
+  ) => {
+    store.db.prepare('INSERT INTO agent_setups VALUES (?, ?, ?)').run(
+      deployment,
+      JSON.stringify({
+        deploymentId,
+        expiresAt: 900,
+        request: { merchantId: 'private-buyer' },
+        fee: charge,
+      }),
+      result && JSON.stringify(result),
+    );
+  };
+  add(fee, receipt(2));
+  add(fee, receipt(3));
+  add(fee, null);
+  add(fee, { ...receipt(4), success: false });
+  add(fee, { ...receipt(5), network: 'eip155:31338' });
+  add(
+    { ...fee, payTo: otherVault, extra: { ...fee.extra, merchantId: 'other' } },
+    receipt(6),
+  );
+  add({ ...fee, extra: { ...fee.extra, deploymentId: 'other' } }, receipt(7));
+  add({ ...fee, extra: { ...fee.extra, endpointId: 'report' } }, receipt(8));
+  add(fee, receipt(9), 'other');
+  const recent = store.paidReceipts(deploymentId, merchantId);
+  expect(recent.map((r) => [r.transactionHash, r.service])).toEqual([
+    [hash(3), 'Tidepool treasury setup'],
+    [hash(2), 'Tidepool treasury setup'],
+    [hash(1), 'Merchant treasury report'],
+  ]);
+  expect(
+    store.paidReceipts(deploymentId, merchantId, {
+      chainId: 31337,
+      hash: hash(2),
+    }),
+  ).toEqual([
+    {
+      chainId: 31337,
+      transactionHash: hash(2),
+      amount: '10000',
+      vault,
+      service: 'Tidepool treasury setup',
+    },
+  ]);
+  expect(store.paidReceipts(deploymentId, 'private-buyer')).toEqual([]);
+  add({ ...fee, amount: 'invalid' }, receipt(1));
+  expect(
+    store.paidReceipts(deploymentId, merchantId, {
+      chainId: 31337,
+      hash: hash(1),
+    }),
+  ).toEqual([recent[2]]);
+  expect(store.paidReceipts(deploymentId, 'other').map((r) => r.vault)).toEqual(
+    [otherVault],
+  );
 });

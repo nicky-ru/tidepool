@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
   ArrowRight,
   ArrowUpRight,
@@ -68,6 +68,7 @@ import {
   Panel,
   Receipt,
   Reference,
+  Select,
   SignButton,
 } from './ui.js';
 
@@ -174,18 +175,16 @@ function NetworkSelect({
     <div className="p02-checkout-controls p02-form">
       <label>
         Vault network
-        <span className="p02-checkout-select">
-          <select
-            value={chainId}
-            onChange={(event) => onChange(Number(event.target.value))}
-          >
-            {chains.map((id) => (
-              <option key={id} value={id}>
-                {chainName(id)}
-              </option>
-            ))}
-          </select>
-        </span>
+        <Select
+          value={chainId}
+          onChange={(event) => onChange(Number(event.target.value))}
+        >
+          {chains.map((id) => (
+            <option key={id} value={id}>
+              {chainName(id)}
+            </option>
+          ))}
+        </Select>
       </label>
     </div>
   );
@@ -831,6 +830,7 @@ function Policy({
   refreshVaults: () => void;
   settingsError: string | undefined;
 }) {
+  const helpId = useId();
   const [draft, setDraft] = useState<PolicyDraft>();
   const [reverse, setReverse] = useState<PolicyRouteDraft>();
   const [review, setReview] = useState<Review>();
@@ -1191,72 +1191,95 @@ function Policy({
         </button>
       ) : (
         <div className="p02-form">
-          <label>
-            Rebalancing mode
-            <select
-              value={draft.mode}
-              onChange={(e) =>
-                change({ mode: e.target.value as PolicyDraft['mode'] })
-              }
-            >
-              <option value="strict">Strict destination</option>
-              <option value="flexible">Flexible authorization</option>
-              <option value="paused">Paused</option>
-            </select>
-          </label>
+          <div className="p02-field-with-help">
+            <label>
+              Rebalancing mode
+              <Select
+                aria-describedby={helpId + '-mode'}
+                value={draft.mode}
+                onChange={(e) =>
+                  change({ mode: e.target.value as PolicyDraft['mode'] })
+                }
+              >
+                <option value="strict">Strict destination</option>
+                <option value="flexible">Flexible authorization</option>
+                <option value="paused">Paused</option>
+              </Select>
+            </label>
+            <small id={helpId + '-mode'}>
+              Strict uses your chosen destination. Flexible lets you allow funds
+              to stay in the source vault or move in the reverse direction.
+              Paused stops new automatic transfers.
+            </small>
+          </div>
           {draft.mode !== 'paused' && (
             <>
               <div className="p02-form-grid">
-                <label>
-                  Source chain
-                  <select
-                    value={draft.source}
-                    onChange={(e) => {
-                      const source = Number(e.target.value);
-                      change({
-                        source,
-                        destination: d.routes.find((r) => r.chainId !== source)!
-                          .chainId,
-                      });
-                    }}
-                  >
-                    {d.routes.map((route) => (
-                      <option
-                        key={route.chainId}
-                        value={route.chainId}
-                        disabled={!sourceChains.includes(route.chainId)}
-                      >
-                        {chainName(route.chainId)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  Destination chain
-                  <select
-                    value={draft.destination}
-                    onChange={(e) => {
-                      const destination = Number(e.target.value);
-                      change({
-                        destination,
-                        source: d.routes.find((r) => r.chainId !== destination)!
-                          .chainId,
-                      });
-                    }}
-                  >
-                    {d.routes.map((route) => (
-                      <option
-                        key={route.chainId}
-                        value={route.chainId}
-                        disabled={
-                          !sourceChains.some((id) => id !== route.chainId)
-                        }
-                      >
-                        {chainName(route.chainId)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <div className="p02-field-with-help">
+                  <label>
+                    Source chain
+                    <Select
+                      aria-describedby={helpId + '-source'}
+                      value={draft.source}
+                      onChange={(e) => {
+                        const source = Number(e.target.value);
+                        change({
+                          source,
+                          destination: d.routes.find(
+                            (r) => r.chainId !== source,
+                          )!.chainId,
+                        });
+                      }}
+                    >
+                      {d.routes.map((route) => (
+                        <option
+                          key={route.chainId}
+                          value={route.chainId}
+                          disabled={!sourceChains.includes(route.chainId)}
+                        >
+                          {chainName(route.chainId)}
+                        </option>
+                      ))}
+                    </Select>
+                  </label>
+                  <small id={helpId + '-source'}>
+                    The network you’re moving USDC from.
+                  </small>
+                </div>
+                <div className="p02-field-with-help">
+                  <label>
+                    Destination chain
+                    <Select
+                      aria-describedby={helpId + '-destination'}
+                      value={draft.destination}
+                      onChange={(e) => {
+                        const destination = Number(e.target.value);
+                        change({
+                          destination,
+                          source: d.routes.find(
+                            (r) => r.chainId !== destination,
+                          )!.chainId,
+                        });
+                      }}
+                    >
+                      {d.routes.map((route) => (
+                        <option
+                          key={route.chainId}
+                          value={route.chainId}
+                          disabled={
+                            !sourceChains.some((id) => id !== route.chainId)
+                          }
+                        >
+                          {chainName(route.chainId)}
+                        </option>
+                      ))}
+                    </Select>
+                  </label>
+                  <small id={helpId + '-destination'}>
+                    USDC goes to your vault on this network, or to your wallet
+                    if you don’t have a vault there.
+                  </small>
+                </div>
                 <RouteFields values={draft} change={change} />
               </div>
               {draft.mode === 'flexible' && (
@@ -1495,11 +1518,31 @@ function routeFields(rule: PooledSourceRuleView | undefined): PolicyRouteDraft {
   };
 }
 const ruleFields = [
-  { key: 'floor', label: 'Source floor (USDC)' },
-  { key: 'threshold', label: 'Trigger amount (USDC)' },
-  { key: 'lot', label: 'Lot amount (USDC)' },
-  { key: 'fee', label: 'Maximum fee (USDC)' },
-  { key: 'hours', label: 'Validity (hours)' },
+  {
+    key: 'floor',
+    label: 'Source floor (USDC)',
+    help: 'Minimum USDC to keep in the source vault after each transfer.',
+  },
+  {
+    key: 'threshold',
+    label: 'Trigger amount (USDC)',
+    help: 'Available USDC the source vault must reach before Tidepool considers a transfer. Set this at or above the lot amount.',
+  },
+  {
+    key: 'lot',
+    label: 'Lot amount (USDC)',
+    help: 'USDC taken from the source vault per transfer, including fees.',
+  },
+  {
+    key: 'fee',
+    label: 'Maximum fee (USDC)',
+    help: 'Most you’ll pay in fees per transfer. Tidepool waits if the fee is higher.',
+  },
+  {
+    key: 'hours',
+    label: 'Validity (hours)',
+    help: 'How long this rule can start new transfers. Enter 1 to 72 hours.',
+  },
 ] as const;
 function RouteFields({
   values,
@@ -1508,14 +1551,19 @@ function RouteFields({
   values: PolicyRouteDraft;
   change: (value: Partial<PolicyRouteDraft>) => void;
 }) {
-  return ruleFields.map(({ key, label }) => (
-    <label key={key}>
-      {label}
-      <input
-        inputMode={key === 'hours' ? 'numeric' : 'decimal'}
-        value={values[key]}
-        onChange={(e) => change({ [key]: e.target.value })}
-      />
-    </label>
+  const helpId = useId();
+  return ruleFields.map(({ key, label, help }) => (
+    <div key={key} className="p02-field-with-help">
+      <label>
+        {label}
+        <input
+          aria-describedby={helpId + '-' + key}
+          inputMode={key === 'hours' ? 'numeric' : 'decimal'}
+          value={values[key]}
+          onChange={(e) => change({ [key]: e.target.value })}
+        />
+      </label>
+      <small id={helpId + '-' + key}>{help}</small>
+    </div>
   ));
 }

@@ -189,6 +189,10 @@ async function newMerchantJourney(
       page.getByRole('heading', { name: 'Payment receipt' }),
     ).toBeVisible();
     await page.reload();
+    await expect(page.getByText('Paid for', { exact: true })).toBeVisible();
+    await expect(
+      page.getByText('Merchant treasury report', { exact: true }),
+    ).toBeVisible();
     await expect(page.getByText(vault, { exact: true })).toBeVisible();
     await expect(
       page.getByText(payment.transaction, { exact: true }),
@@ -197,6 +201,21 @@ async function newMerchantJourney(
       body: await page.screenshot(),
       contentType: 'image/png',
     });
+    const receiptPath = `**/api/v02/merchants/${merchant.merchantId}/receipts/${source!.chainId}/${payment.transaction}`;
+    await page.route(receiptPath, async (route) => {
+      const response = await route.fetch();
+      const body = (await response.json()) as {
+        receipts: Record<string, unknown>[];
+      };
+      for (const receipt of body.receipts) delete receipt.service;
+      await route.fulfill({ response, json: body });
+    });
+    await page.reload();
+    await expect(
+      page.getByText(payment.transaction, { exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText('Paid for', { exact: true })).toHaveCount(0);
+    await page.unroute(receiptPath);
     await page.getByRole('link', { name: 'Back to Treasury' }).click();
     await expect(incoming).toHaveCount(1);
     const endpointPath = `**/api/v02/merchants/${merchant.merchantId}/endpoint`;
@@ -274,6 +293,30 @@ async function newMerchantJourney(
     await visit('/treasury');
     await openTreasuryLink(page, 'Set up rebalancing', '/treasury/rebalancing');
     await page.getByRole('button', { name: 'Configure rebalancing' }).click();
+    for (const name of [
+      'Rebalancing mode',
+      'Source chain',
+      'Destination chain',
+    ]) {
+      const select = page.getByRole('combobox', { name, exact: true });
+      await expect(select).toHaveCSS('appearance', 'none');
+      expect(
+        await select.evaluate(
+          (element) =>
+            getComputedStyle(element.parentElement!, '::after').insetInlineEnd,
+        ),
+      ).toBe('13px');
+    }
+    await expect(
+      page.getByLabel('Maximum fee (USDC)'),
+    ).toHaveAccessibleDescription(/Most you’ll pay in fees per transfer/);
+    await expect(
+      page.getByLabel('Validity (hours)'),
+    ).toHaveAccessibleDescription(/How long this rule can start new transfers/);
+    await info.attach(`rebalancing-fields-${width}px`, {
+      body: await page.screenshot({ fullPage: true }),
+      contentType: 'image/png',
+    });
     await page.getByLabel('Trigger amount (USDC)').fill('0.009999');
     await page.getByLabel('Lot amount (USDC)').fill('0.005');
     await page.getByLabel('Maximum fee (USDC)').fill('0.001');
@@ -408,26 +451,62 @@ test('pooled product journeys use wallet transactions and restored protocol stat
     expect(opening.sharesAtomic).toBe('200000000');
     const visit = (path: string) => page.goto(new URL(path, appUrl).href);
 
+    const workerRead = '**/api/v02/treasury';
+    await page.route(workerRead, (route) => route.fulfill({ status: 503 }));
     await visit('/pools');
+    const pools = page.getByRole('table', { name: 'Available pools' });
+    const pool = pools.getByRole('link', { name: 'Base / Unichain USDC' });
+    await expect(pool).toBeVisible();
+    for (const name of ['Pool', 'Base', 'Unichain']) {
+      await expect(
+        pools.getByRole('columnheader', { name, exact: true }),
+      ).toBeVisible();
+    }
     await expect(
-      page.getByRole('heading', { name: /Base \/ Unichain USDC/ }),
+      page.getByText('Liquidity network', { exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      pools.getByText('Live inventory', { exact: true }),
     ).toBeVisible();
-    await page.getByRole('link', { name: 'Open pool' }).click();
+    const inventoryCells = pools.getByRole('cell');
+    await expect(inventoryCells.nth(0)).toContainText('100 USDC');
+    await expect(inventoryCells.nth(1)).toContainText('100 USDC');
+    await capture(page, info, 'pool-table');
+    const unichainRpc = `**/api/v02/rpc/${deployment.routes[1]!.chainId}`;
+    await page.route(unichainRpc, (route) =>
+      route.fulfill({ status: 503, json: { error: 'RPC unavailable' } }),
+    );
+    await page.reload();
+    await expect(inventoryCells.nth(0)).toContainText('100 USDC');
+    await expect(inventoryCells.nth(1)).toContainText('Unknown');
+    await pool.click();
     await expect(
       page.getByRole('heading', { name: 'Provide liquidity' }),
     ).toBeVisible();
-    await capture(page, info, 'pool-detail');
+    const baseInventory = page.getByLabel('Base pooled inventory', {
+      exact: true,
+    });
+    const unichainInventory = page.getByLabel('Unichain pooled inventory', {
+      exact: true,
+    });
+    await expect(baseInventory).toContainText('100 USDC');
+    await expect(unichainInventory).toContainText('Unknown');
+    await expect(page.getByText('Fee history is unavailable.')).toBeVisible();
     await page.getByRole('button', { name: 'Connect wallet' }).first().click();
     await page.getByRole('button', { name: 'Provide liquidity' }).click();
     await page.getByLabel('Deposit amount (USDC)').fill('10');
-    const treasuryRead = '**/api/v02/treasury';
-    await page.route(treasuryRead, (route) => route.fulfill({ status: 503 }));
-    await page.getByRole('button', { name: 'Refresh data' }).click();
+    const retryPoolReads = page.getByRole('button', {
+      name: 'Retry pool reads',
+    });
+    await expect(retryPoolReads).toBeVisible();
     await expect(
       page.getByRole('button', { name: 'Review deposit' }),
     ).toBeDisabled();
-    await page.unroute(treasuryRead);
-    await page.getByRole('button', { name: 'Retry data' }).click();
+    await page.unroute(unichainRpc);
+    await retryPoolReads.click();
+    await page.getByRole('button', { name: 'Refresh inventory' }).click();
+    await expect(unichainInventory).toContainText('100 USDC');
+    await capture(page, info, 'pool-detail');
     await page.getByRole('button', { name: 'Review deposit' }).click();
     await expect(
       page.getByRole('heading', { name: 'Deposit review' }),
@@ -452,6 +531,22 @@ test('pooled product journeys use wallet transactions and restored protocol stat
     await expect(
       page.getByRole('status').filter({ hasText: 'USDC approval' }),
     ).toContainText('Transaction confirmed on this chain.');
+    const writesBeforeReview = walletWrites.length;
+    await page.getByRole('button', { name: 'Confirm deposit' }).click();
+    await expect(
+      page.getByRole('dialog', { name: 'Review transaction' }),
+    ).toBeVisible();
+    await page.route(unichainRpc, (route) =>
+      route.fulfill({ status: 503, json: { error: 'RPC unavailable' } }),
+    );
+    await continueToWallet(page);
+    await expect(retryPoolReads).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: 'Confirm deposit' }),
+    ).toBeDisabled();
+    expect(walletWrites).toHaveLength(writesBeforeReview);
+    await page.unroute(unichainRpc);
+    await retryPoolReads.click();
     const receipts = '**/api/v02/rpc/31337';
     await page.route(receipts, async (route) => {
       const rpc = route.request().postDataJSON() as {
@@ -488,6 +583,7 @@ test('pooled product journeys use wallet transactions and restored protocol stat
     ).toBeVisible();
     await expect(page.getByText('Base minimum')).toBeVisible();
     await expect(page.getByText('Unichain minimum')).toBeVisible();
+    await page.unroute(workerRead);
 
     // The web bridge can read chain state but cannot issue wallet writes.
     const forbidden = await request.post(

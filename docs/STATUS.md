@@ -150,4 +150,20 @@ Local verification passed `pnpm test:agent` and `pnpm verify`, including 54 Vite
 
 Treasury starts with Vaults, Rebalancing, and Withdraw funds. Each open vault links to its own payment settings. The add-vault flow shows the confirmed vault and its configuration link. Rebalancing and withdrawals have dedicated pages. Withdrawals show available and reserved USDC and the receiving wallet before transaction review.
 
+The web app uses a shared native select with an inset caret. Rebalancing fields explain the source and destination, transfer limits, fee cap, and how long a rule can start new transfers.
+
 Local verification passed six Chromium tests, including the vault-first journeys at 1440 px and 390 px and the pooled-product regression. Web typechecking, changed-file ESLint, and formatting passed.
+
+## Payment receipt service labels
+
+Treasury receipts show the service for merchant report purchases and paid agent treasury setups. The setup fee appears in the receiving merchant’s payment history. The receipt page omits the service row when the label is unavailable.
+
+Local verification passed 55 Vitest tests, both merchant browser journeys, and the paid agent setup journey.
+
+## Direct pool and liquidity reads
+
+Pools and pool detail read inventory directly from each payment chain. A failed RPC affects that chain’s row. Pool fee history still uses the treasury worker. LP deposits and withdrawal reviews use verified, block-pinned contract reads and check current terms again before requesting a wallet signature.
+
+A read-only browser check displayed 10.009990 USDC on Base Sepolia and 9.990030 USDC on Unichain Sepolia with the testnet treasury endpoint still returning `503 indexing`. The Pools list made no treasury worker requests.
+
+Six local Chromium tests passed. The pooled journey confirmed that a worker outage leaves LP review usable, an unavailable Unichain RPC leaves Base inventory visible, and an RPC outage after review blocks the wallet transaction. An unrelated pause observation timed out once and passed on rerun.

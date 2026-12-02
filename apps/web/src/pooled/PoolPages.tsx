@@ -14,9 +14,6 @@ import type {
 import { erc20Abi, isAddressEqual } from 'viem';
 import {
   chainName,
-  fresh,
-  get,
-  requireFresh,
   requireRegistry,
   requireRoute,
   shares,
@@ -33,6 +30,7 @@ import {
   lpRequests,
   ownedShares,
   poolTerms,
+  readPoolInventory,
   shareRegister,
 } from './pool-data.js';
 import {
@@ -46,6 +44,7 @@ import {
   Receipt,
   Reference,
   TransactionRef,
+  Select,
   SignButton,
 } from './ui.js';
 
@@ -57,76 +56,128 @@ export type PoolContext = {
   wallet: LocalWallet;
 };
 
-export function Pools({ deployment, view, viewError }: PoolContext) {
-  const live = view && fresh(view, viewError);
+function usePoolInventory(deployment: PooledDeployment) {
+  const [first, second] = deployment.routes;
+  const interval = poolReadInterval(deployment);
+  const base = useRead(
+    `${deployment.deploymentId}:${first!.chainId}`,
+    () => readPoolInventory(deployment, first!.chainId),
+    interval,
+  );
+  const unichain = useRead(
+    `${deployment.deploymentId}:${second!.chainId}`,
+    () => readPoolInventory(deployment, second!.chainId),
+    interval,
+  );
+  return [
+    { ...base, chainId: first!.chainId },
+    { ...unichain, chainId: second!.chainId },
+  ];
+}
+
+function poolReadInterval(deployment: PooledDeployment) {
+  return deployment.release === 'pooled-testnet-002' ? 12_000 : 3000;
+}
+
+export function Pools({ deployment }: PoolContext) {
+  const reads = usePoolInventory(deployment);
+  const unavailable = reads.some(({ error }) => error);
+  const live = reads.every(({ value, error }) => value && !error);
   return (
     <>
-      <PageHead eyebrow="Liquidity network" title="Pools">
-        Compare spendable USDC across chains. Supply liquidity to support
-        treasury Sweeps and participate in pool fees.
+      <PageHead title="Pools">
+        Compare available USDC across networks. Supply liquidity to earn a share
+        of pool fees.
       </PageHead>
-      <section className="p02-pool-list" aria-label="Available pools">
-        <article className="p02-pool-card">
-          <div className="p02-pool-card-head">
-            <span className="p02-icon-tile">
-              <CircleDollarSign size={27} />
-            </span>
-            <div>
-              <h2>Base / Unichain USDC</h2>
-              <p>One pool · two settlement chains</p>
-            </div>
-            <Chip tone={live ? 'ready' : 'warn'}>
-              {live
-                ? 'Live inventory'
-                : view
-                  ? 'Stale inventory'
-                  : 'Read unavailable'}
-            </Chip>
-          </div>
-          <div className="p02-card-balances">
-            {deployment.routes.map((route) => {
-              const inventory = view?.inventory.find(
-                (i) => i.chainId === route.chainId,
-              );
-              return (
-                <div className="p02-card-chain" key={route.chainId}>
-                  <ChainTag id={route.chainId} />
-                  <strong>{usd(inventory?.free)}</strong>
-                  <span>Free inventory</span>
-                  <small>{usd(inventory?.payoutReserved)} reserved</small>
-                </div>
-              );
-            })}
-          </div>
-          <div className="p02-pool-card-foot">
-            <p>
-              {view
-                ? `Treasury read ${when(view.timestamp)}`
-                : 'Waiting for the local treasury service.'}
-            </p>
-            <a className="p02-button" href={`/pools/${deployment.pool.poolId}`}>
-              Open pool <ArrowRight size={17} />
-            </a>
-          </div>
-        </article>
-      </section>
+      <table className="p02-pools-table" aria-label="Available pools">
+        <thead>
+          <tr>
+            <th scope="col">Pool</th>
+            {deployment.routes.map(({ chainId }) => (
+              <th scope="col" key={chainId}>
+                {chainName(chainId)}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">
+              <a
+                className="p02-pool-name"
+                href={`/pools/${deployment.pool.poolId}`}
+              >
+                <CircleDollarSign size={25} aria-hidden="true" />
+                <span>Base / Unichain USDC</span>
+                <ArrowRight size={16} aria-hidden="true" />
+              </a>
+              <div className="p02-pool-status">
+                <Chip tone={live ? 'ready' : unavailable ? 'warn' : 'neutral'}>
+                  {live
+                    ? 'Live inventory'
+                    : unavailable
+                      ? 'Inventory incomplete'
+                      : 'Reading inventory'}
+                </Chip>
+                {unavailable && (
+                  <button
+                    type="button"
+                    className="p02-text-button"
+                    onClick={() => reads.forEach((read) => read.refresh())}
+                  >
+                    Refresh inventory
+                  </button>
+                )}
+              </div>
+            </th>
+            {reads.map(({ chainId, value, error }) => (
+              <td key={chainId} aria-label={`${chainName(chainId)} inventory`}>
+                <strong>{usd(error ? undefined : value?.free)}</strong>{' '}
+                available
+                <small>
+                  {usd(error ? undefined : value?.reserved)} reserved
+                </small>
+                {value && (
+                  <small>
+                    {error ? 'Last read' : 'Observed'} {when(value.timestamp)}
+                  </small>
+                )}
+              </td>
+            ))}
+          </tr>
+        </tbody>
+      </table>
     </>
   );
 }
 
 export function PoolDetail(context: PoolContext) {
   const { deployment, view, viewError } = context;
-  const items = deployment.routes.map((route) => {
-    const v = view?.inventory.find((i) => i.chainId === route.chainId);
-    return {
-      chainId: route.chainId,
-      free: v?.free ?? null,
-      reserved: v?.payoutReserved ?? null,
-      held: v?.exitClaims ?? null,
-      status: viewError ? 'Stale' : (v?.state ?? 'Unknown'),
-      observation: v?.inventoryRead ?? null,
-    };
-  });
+  const reads = usePoolInventory(deployment);
+  const refreshInventory = () => reads.forEach((read) => read.refresh());
+  const items = reads.map(({ chainId, value, error }) => ({
+    chainId,
+    free: !error && value ? value.free.toString() : null,
+    reserved: !error && value ? value.reserved.toString() : null,
+    held: !error && value ? value.priorClaims.toString() : null,
+    status: error
+      ? 'Read unavailable'
+      : !value
+        ? 'Reading inventory'
+        : value.deficit > 0n
+          ? 'Inventory deficit'
+          : 'ready',
+    observation: value
+      ? {
+          chainId,
+          blockNumber: value.blockNumber.toString(),
+          timestamp: value.timestamp.toString(),
+          blockHash: value.blockHash,
+          txHash: null,
+          logIndex: null,
+        }
+      : null,
+  }));
   const fees = view?.fees.filter((fee) => fee.kind === 'allocated');
   return (
     <>
@@ -148,14 +199,35 @@ export function PoolDetail(context: PoolContext) {
       <div className="p02-grid-with-side p02-detail-grid">
         <Panel title="Pooled inventory" icon={<Droplets size={21} />}>
           <Buckets items={items} entity="pooled inventory" />
+          <button
+            type="button"
+            className="p02-text-button"
+            onClick={refreshInventory}
+          >
+            Refresh inventory
+          </button>
         </Panel>
-        <Deposit {...context} />
+        <Deposit {...context} refresh={refreshInventory} />
         <Panel title="Pool fees and volume" icon={<Scale size={21} />}>
           <p>
             Each settled fill allocates a pool fee to pooled capital and a
             separate operator fee to its designated recipient. Share value moves
             with the pool’s available assets and can fall.
           </p>
+          {viewError && (
+            <Notice alert>
+              {view
+                ? 'Fee history could not be refreshed. Showing previously observed fees.'
+                : 'Fee history is unavailable.'}{' '}
+              <button
+                type="button"
+                className="p02-text-button"
+                onClick={context.refresh}
+              >
+                Retry fee history
+              </button>
+            </Notice>
+          )}
           {fees?.length ? (
             <div className="p02-table-frame">
               <table>
@@ -184,11 +256,13 @@ export function PoolDetail(context: PoolContext) {
               </table>
             </div>
           ) : (
-            <Empty>
-              {view
-                ? 'No fee allocations have been observed for this deployment.'
-                : 'Fee history is unavailable.'}
-            </Empty>
+            !viewError && (
+              <Empty>
+                {view
+                  ? 'No fee allocations have been observed for this deployment.'
+                  : 'Reading fee history…'}
+              </Empty>
+            )
           )}
         </Panel>
       </div>
@@ -196,13 +270,15 @@ export function PoolDetail(context: PoolContext) {
   );
 }
 
-function Deposit({
-  deployment: d,
-  view,
-  viewError,
-  wallet,
-  refresh,
-}: PoolContext) {
+function poolIsOpen(terms: Awaited<ReturnType<typeof poolTerms>>) {
+  return (
+    terms.phase === 0 &&
+    !terms.impaired &&
+    terms.sides.every((side) => side.deficit === 0n)
+  );
+}
+
+function Deposit({ deployment: d, wallet, refresh }: PoolContext) {
   const [editing, setEditing] = useState(false);
   const [chainId, setChain] = useState(d.routes[0]!.chainId);
   const [amount, setAmount] = useState('');
@@ -213,35 +289,44 @@ function Deposit({
   }>();
   const account = wallet.account;
   const key = account && `${d.deploymentId}:${chainId}:${account}`;
-  const balance = useRead(editing ? key : undefined, () =>
-    funding(d, chainId, account!),
+  const interval = poolReadInterval(d);
+  const balance = useRead(
+    editing ? key : undefined,
+    () => funding(d, chainId, account!),
+    interval,
   );
-  const overall = useRead(editing ? d.deploymentId : undefined, () =>
-    poolTerms(d),
+  const overall = useRead(
+    editing ? d.deploymentId : undefined,
+    () => poolTerms(d),
+    interval,
   );
   const position = useRead(
     editing && account ? `${d.deploymentId}:${account}` : undefined,
     () => ownedShares(d, account!),
+    interval,
   );
-  const refreshAction = () => {
-    refresh();
+  const retryPoolReads = () => {
     balance.refresh();
     overall.refresh();
     position.refresh();
   };
-  const action = useAction(d, account, 'deposit', refreshAction);
+  const action = useAction(d, account, 'deposit', () => {
+    refresh();
+    retryPoolReads();
+  });
   const side = overall.value?.sides.find((s) => s.chainId === chainId);
-  const canUse = !!view && fresh(view, viewError);
+  const canUse =
+    !!overall.value &&
+    !overall.error &&
+    !!position.value &&
+    !position.error &&
+    !!balance.value &&
+    !balance.error;
   const route = d.routes.find((r) => r.chainId === chainId)!;
   const needApproval = Boolean(
     proposal && balance.value && balance.value.allowance < proposal.amount,
   );
   async function calculate(value: bigint) {
-    requireFresh(view, viewError);
-    const read = await get<PooledTreasuryView>('/treasury');
-    if (read.deploymentId !== d.deploymentId)
-      throw new Error('Treasury deployment changed.');
-    requireFresh(read, undefined);
     const [terms, walletState, lp] = await Promise.all([
       poolTerms(d),
       funding(d, chainId, account!),
@@ -252,7 +337,7 @@ function Deposit({
       throw new Error(
         `Funding account needs ${usd(value - walletState.balance)} more on ${chainName(chainId)}.`,
       );
-    if (terms.impaired || terms.phase !== 0)
+    if (!poolIsOpen(terms))
       throw new Error('Pool pricing is unavailable while the epoch is gated.');
     if (
       (terms.supply > 0n && terms.nav === 0n) ||
@@ -284,29 +369,35 @@ function Deposit({
       async () => {
         if (!account || !proposal)
           throw new Error('Review a deposit for this funding account first.');
-        const updated = await calculate(proposal.amount);
-        if (
-          updated.minimum !== proposal.minimum ||
-          updated.free !== proposal.free
-        ) {
-          setProposal(undefined);
-          throw new Error(
-            'Pool pricing or destination inventory changed. Review the updated deposit.',
-          );
-        }
-        const rpc = requireRoute(d, chainId);
-        if (approve) {
-          if (updated.allowance >= proposal.amount)
+        const reviewed = proposal;
+        const validate = async () => {
+          const updated = await calculate(reviewed.amount);
+          if (
+            updated.minimum !== reviewed.minimum ||
+            updated.free !== reviewed.free
+          ) {
+            setProposal(undefined);
+            throw new Error(
+              'Pool pricing or destination inventory changed. Review the updated deposit.',
+            );
+          }
+          if (approve && updated.allowance >= reviewed.amount)
             throw new Error(
               'Approval is already available. Confirm the deposit.',
             );
-          const { request } = await (
-            await rpc
-          ).rpc.simulateContract({
+          if (!approve && updated.allowance < reviewed.amount)
+            throw new Error(
+              'Approve the exact USDC amount before confirming the deposit.',
+            );
+        };
+        await validate();
+        const { rpc } = await requireRoute(d, chainId);
+        if (approve) {
+          const { request } = await rpc.simulateContract({
             abi: erc20Abi,
             address: route.token,
             functionName: 'approve',
-            args: [route.poolVault, proposal.amount],
+            args: [route.poolVault, reviewed.amount],
             account,
           });
           return action.send(
@@ -314,20 +405,15 @@ function Deposit({
             chainId,
             account,
             request,
-            `Approve the pool vault to transfer exactly ${usd(proposal.amount)}.`,
+            `Approve the pool vault to transfer exactly ${usd(reviewed.amount)}.`,
+            validate,
           );
         }
-        if (updated.allowance < proposal.amount)
-          throw new Error(
-            'Approve the exact USDC amount before confirming the deposit.',
-          );
-        const { request } = await (
-          await rpc
-        ).rpc.simulateContract({
+        const { request } = await rpc.simulateContract({
           abi: V,
           address: route.poolVault,
           functionName: 'queueDeposit',
-          args: [proposal.amount, proposal.minimum],
+          args: [reviewed.amount, reviewed.minimum],
           account,
         });
         return action.send(
@@ -335,7 +421,8 @@ function Deposit({
           chainId,
           account,
           request,
-          `Queue ${usd(proposal.amount)} for a minimum of ${shares(proposal.minimum)}.`,
+          `Queue ${usd(reviewed.amount)} for a minimum of ${shares(reviewed.minimum)}.`,
+          validate,
         );
       },
     );
@@ -362,7 +449,7 @@ function Deposit({
         <div className="p02-form">
           <label>
             Deposit chain
-            <select
+            <Select
               value={chainId}
               disabled={action.busy}
               onChange={(e) => {
@@ -375,7 +462,7 @@ function Deposit({
                   {chainName(chainId)}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
           <div className="p02-field-display">
             <span>Funding account</span>
@@ -414,10 +501,17 @@ function Deposit({
               Chain cap {usd(side.cap)} · current free {usd(side.free)}
             </p>
           )}
-          {overall.error && <Notice alert>{overall.error}</Notice>}
-          {!canUse && (
+          {(overall.error || balance.error || position.error) && (
             <Notice alert>
-              Live inventory is unavailable. Refresh before reviewing a deposit.
+              Live inventory is unavailable. Retry the pool reads before
+              reviewing a deposit.{' '}
+              <button
+                type="button"
+                className="p02-text-button"
+                onClick={retryPoolReads}
+              >
+                Retry pool reads
+              </button>
             </Notice>
           )}
           <button
@@ -483,14 +577,14 @@ function Deposit({
 }
 
 export function Liquidity(context: PoolContext) {
-  const { deployment: d, view, viewError, wallet, refresh } = context;
+  const { deployment: d, wallet } = context;
   const { account } = wallet;
   const key = account && `${d.deploymentId}:${account}`;
-  const terms = useRead(d.deploymentId, () => poolTerms(d));
-  const position = useRead(key, () => ownedShares(d, account!));
-  const requests = useRead(key, () => lpRequests(d, account!));
+  const interval = poolReadInterval(d);
+  const terms = useRead(key, () => poolTerms(d), interval);
+  const position = useRead(key, () => ownedShares(d, account!), interval);
+  const requests = useRead(key, () => lpRequests(d, account!), interval);
   const actionRefresh = () => {
-    refresh();
     position.refresh();
     requests.refresh();
     terms.refresh();
@@ -502,27 +596,22 @@ export function Liquidity(context: PoolContext) {
     basket: [bigint, bigint];
   }>();
   const valuation =
-    terms.value && position.value && terms.value.supply > 0n
-      ? (position.value.owned * terms.value.nav) / terms.value.supply
-      : terms.value && position.value
-        ? 0n
-        : undefined;
+    terms.value && position.value && !terms.error && !position.error
+      ? terms.value.supply > 0n
+        ? (position.value.owned * terms.value.nav) / terms.value.supply
+        : 0n
+      : undefined;
   const unlocked =
     position.value && position.value.owned - position.value.locked;
 
   async function quote(units: bigint) {
-    requireFresh(view, viewError);
-    const latest = await get<PooledTreasuryView>('/treasury');
-    requireFresh(latest, undefined);
-    if (latest.deploymentId !== d.deploymentId)
-      throw new Error('Treasury deployment changed.');
     const [pool, owner] = await Promise.all([
       poolTerms(d),
       ownedShares(d, account!),
     ]);
     if (units <= 0n || units > owner.owned - owner.locked)
       throw new Error('Enter an amount within your unlocked shares.');
-    if (pool.phase !== 0 || pool.impaired || pool.supply === 0n)
+    if (!poolIsOpen(pool) || pool.supply === 0n)
       throw new Error(
         'Wait for the pool to reopen before reviewing redemption.',
       );
@@ -541,22 +630,26 @@ export function Liquidity(context: PoolContext) {
     await action.run('Withdrawal request', d.coordinator.chainId, async () => {
       if (!account || !withdrawal)
         throw new Error('Review the withdrawal for this wallet.');
-      const current = await quote(withdrawal.units);
-      if (
-        current.basket.some(
-          (value, index) => value !== withdrawal.basket[index],
-        )
-      ) {
-        setWithdrawal(undefined);
-        throw new Error(
-          'The redemption basket changed. Review the updated amounts.',
-        );
-      }
+      const reviewed = withdrawal;
+      const validate = async () => {
+        const current = await quote(reviewed.units);
+        if (
+          current.basket.some(
+            (value, index) => value !== reviewed.basket[index],
+          )
+        ) {
+          setWithdrawal(undefined);
+          throw new Error(
+            'The redemption basket changed. Review the updated amounts.',
+          );
+        }
+      };
+      await validate();
       const { coord } = await requireRegistry(d);
       const { request } = await coord.simulateContract({
         ...shareRegister(d),
         functionName: 'queueExit',
-        args: [withdrawal.units, withdrawal.basket],
+        args: [reviewed.units, reviewed.basket],
         account,
       });
       return action.send(
@@ -564,7 +657,8 @@ export function Liquidity(context: PoolContext) {
         d.coordinator.chainId,
         account,
         request,
-        `Lock ${shares(withdrawal.units)} for redemption in the next eligible epoch.`,
+        `Lock ${shares(reviewed.units)} for redemption in the next eligible epoch.`,
+        validate,
       );
     });
   }
@@ -882,6 +976,18 @@ export function Liquidity(context: PoolContext) {
                 are payable in native currency and pool losses can reduce
                 proceeds.
               </p>
+              {terms.error && (
+                <Notice alert>
+                  Pool inventory is unavailable.{' '}
+                  <button
+                    type="button"
+                    className="p02-text-button"
+                    onClick={terms.refresh}
+                  >
+                    Retry pool reads
+                  </button>
+                </Notice>
+              )}
               <div className="p02-form">
                 <label>
                   Shares to redeem
@@ -904,8 +1010,7 @@ export function Liquidity(context: PoolContext) {
                     !unlocked ||
                     !!position.error ||
                     !!terms.error ||
-                    !view ||
-                    !fresh(view, viewError)
+                    !terms.value
                   }
                   onClick={() =>
                     void action.run('', d.coordinator.chainId, async () => {

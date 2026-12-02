@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, type ComponentProps, type ReactNode } from 'react';
 import { ArrowRight, Box, Clock3, Database, Waves, Wallet } from 'lucide-react';
 import type { PooledObservation } from '@reactive402/shared/pooled';
 import {
@@ -9,6 +9,14 @@ import {
   type ActionState,
   type LocalWallet,
 } from './local.js';
+
+export function Select(props: ComponentProps<'select'>) {
+  return (
+    <span className="p02-select">
+      <select {...props} />
+    </span>
+  );
+}
 
 export function PageHead({
   eyebrow,

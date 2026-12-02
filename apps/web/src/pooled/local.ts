@@ -700,6 +700,7 @@ export function useAction(
       value?: bigint | undefined;
     },
     effect: string,
+    validate?: () => Promise<void>,
   ) {
     const rpc = client(chain);
     const transaction = {
@@ -729,6 +730,8 @@ export function useAction(
       setReview({ account: signer, chain, effect, gas });
     });
     if (!confirmed) throw new Error('Transaction review cancelled.');
+    await validate?.();
+    if (!mounted.current) throw new Error('Transaction review cancelled.');
     const activeWallet = await wallet.signer(chain, signer);
     return activeWallet.sendTransaction({ ...transaction, ...fees, gas });
   }

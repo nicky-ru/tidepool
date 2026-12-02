@@ -38,6 +38,7 @@ import {
   Panel,
   Receipt,
   Reference,
+  Select,
   SignButton,
 } from './ui.js';
 
@@ -663,7 +664,7 @@ function Console(context: PoolContext & { account: Address }) {
             <h3>Inventory reconciliation</h3>
             <label>
               Snapshot chain
-              <select
+              <Select
                 value={snapshotChain}
                 onChange={(e) => setSnapshotChain(Number(e.target.value))}
               >
@@ -672,7 +673,7 @@ function Console(context: PoolContext & { account: Address }) {
                     {chainName(chainId)}
                   </option>
                 ))}
-              </select>
+              </Select>
             </label>
             <SignButton
               wallet={wallet}

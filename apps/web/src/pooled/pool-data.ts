@@ -13,68 +13,120 @@ import {
 export const shareRegister = (d: PooledDeployment) =>
   ({ abi: S, address: d.pool.shareRegister }) as const;
 
-export async function poolTerms(d: PooledDeployment) {
-  const { coord } = await requireRegistry(d);
-  const share = shareRegister(d);
-  const block = await coord.getBlock();
-  const contract = { ...share, blockNumber: block.number };
-  const [supply, phase, impaired, cap, first, second] = await Promise.all([
-    coord.readContract({ ...contract, functionName: 'supply' }),
-    coord.readContract({ ...contract, functionName: 'phase' }),
-    coord.readContract({ ...contract, functionName: 'impaired' }),
-    coord.readContract({ ...contract, functionName: 'maxMakerShares' }),
-    coord.readContract({ ...contract, functionName: 'chainIds', args: [0n] }),
-    coord.readContract({ ...contract, functionName: 'chainIds', args: [1n] }),
-  ]);
-  if (
-    first !== BigInt(d.routes[0]!.chainId) ||
-    second !== BigInt(d.routes[1]!.chainId)
-  )
-    throw new Error('Pool basket chain order changed.');
-  const sides = await Promise.all(
-    d.routes.map(async (route, index) => {
-      const { rpc } = await requireRoute(d, route.chainId);
-      const block = await rpc.getBlock();
-      const vault = {
-        abi: V,
-        address: route.poolVault,
-        blockNumber: block.number,
-      } as const;
-      const [free, chainCap, target, priorClaims] = await Promise.all([
-        rpc.readContract({ ...vault, functionName: 'freeBalance' }),
-        coord.readContract({
-          ...contract,
-          functionName: 'caps',
-          args: [BigInt(index)],
-        }),
-        coord.readContract({
-          ...contract,
-          functionName: 'targets',
-          args: [BigInt(index)],
-        }),
-        rpc.readContract({ ...vault, functionName: 'exitClaims' }),
-      ]);
-      return {
-        chainId: route.chainId,
-        free,
-        cap: chainCap,
-        target,
-        priorClaims,
-        blockNumber: block.number,
-        timestamp: block.timestamp,
-      };
-    }),
-  );
+// The v0.2 Treasury freshness window. Local Hardhat chains mine on demand.
+const testnetHeadWindow = 120n;
+const observedHeights = new Map<string, bigint>();
+
+async function readPoolBlock<T>(
+  d: PooledDeployment,
+  chainId: number,
+  read: (blockNumber: bigint) => Promise<T>,
+) {
+  const key = `${d.deploymentId}:${chainId}`;
+  const previous = observedHeights.get(key);
+  const rpc = client(chainId);
+  const block = await rpc.getBlock();
+  if (previous !== undefined && block.number < previous)
+    throw new Error('RPC head moved backwards. Refresh the chain read.');
+  const result = await read(block.number);
+  const canonical = await rpc.getBlock({ blockNumber: block.number });
+  if (canonical.hash !== block.hash)
+    throw new Error('Chain history changed during the read. Refresh the pool.');
+  if (d.release === 'pooled-testnet-002') {
+    const now = BigInt(Math.floor(Date.now() / 1000));
+    if (
+      block.timestamp + testnetHeadWindow < now ||
+      block.timestamp > now + testnetHeadWindow
+    )
+      throw new Error(
+        'RPC head timestamp is out of date. Refresh the chain read.',
+      );
+  }
+  if (block.number > (observedHeights.get(key) ?? -1n))
+    observedHeights.set(key, block.number);
   return {
-    supply,
-    phase,
-    impaired,
-    cap,
-    sides,
-    nav: sides.reduce((total, side) => total + side.free, 0n),
+    ...result,
     blockNumber: block.number,
     timestamp: block.timestamp,
+    blockHash: block.hash,
   };
+}
+
+export async function readPoolInventory(d: PooledDeployment, chainId: number) {
+  const { rpc, route } = await requireRoute(d, chainId);
+  return readPoolBlock(d, chainId, async (blockNumber) => {
+    const vault = { abi: V, address: route.poolVault, blockNumber } as const;
+    const [free, reserved, priorClaims, cash, accountedCash] =
+      await Promise.all([
+        rpc.readContract({ ...vault, functionName: 'freeBalance' }),
+        rpc.readContract({ ...vault, functionName: 'payoutReserved' }),
+        rpc.readContract({ ...vault, functionName: 'exitClaims' }),
+        rpc.readContract({ ...vault, functionName: 'cash' }),
+        rpc.readContract({ ...vault, functionName: 'accountedCash' }),
+      ]);
+    const deficit = accountedCash > cash ? accountedCash - cash : 0n;
+    return {
+      chainId,
+      free,
+      reserved,
+      priorClaims,
+      cash,
+      accountedCash,
+      deficit,
+    };
+  });
+}
+
+export async function poolTerms(d: PooledDeployment) {
+  const { coord } = await requireRegistry(d);
+  return readPoolBlock(d, d.coordinator.chainId, async (blockNumber) => {
+    const contract = { ...shareRegister(d), blockNumber };
+    const [supply, phase, impaired, cap, first, second, sides] =
+      await Promise.all([
+        coord.readContract({ ...contract, functionName: 'supply' }),
+        coord.readContract({ ...contract, functionName: 'phase' }),
+        coord.readContract({ ...contract, functionName: 'impaired' }),
+        coord.readContract({ ...contract, functionName: 'maxMakerShares' }),
+        coord.readContract({
+          ...contract,
+          functionName: 'chainIds',
+          args: [0n],
+        }),
+        coord.readContract({
+          ...contract,
+          functionName: 'chainIds',
+          args: [1n],
+        }),
+        Promise.all(
+          d.routes.map(async (route, index) => {
+            const args = [BigInt(index)] as const;
+            const [inventory, chainCap, target] = await Promise.all([
+              readPoolInventory(d, route.chainId),
+              coord.readContract({ ...contract, functionName: 'caps', args }),
+              coord.readContract({
+                ...contract,
+                functionName: 'targets',
+                args,
+              }),
+            ]);
+            return { ...inventory, cap: chainCap, target };
+          }),
+        ),
+      ]);
+    if (
+      first !== BigInt(d.routes[0]!.chainId) ||
+      second !== BigInt(d.routes[1]!.chainId)
+    )
+      throw new Error('Pool basket chain order changed.');
+    return {
+      supply,
+      phase,
+      impaired,
+      cap,
+      sides,
+      nav: sides.reduce((total, side) => total + side.free, 0n),
+    };
+  });
 }
 
 export async function funding(
@@ -83,32 +135,34 @@ export async function funding(
   account: Address,
 ) {
   const { rpc, route } = await requireRoute(d, id);
-  const token = { abi: erc20Abi, address: route.token } as const;
-  const [balance, allowance] = await Promise.all([
-    rpc.readContract({ ...token, functionName: 'balanceOf', args: [account] }),
-    rpc.readContract({
-      ...token,
-      functionName: 'allowance',
-      args: [account, route.poolVault],
-    }),
-  ]);
-  return { balance, allowance };
+  return readPoolBlock(d, id, async (blockNumber) => {
+    const token = { abi: erc20Abi, address: route.token, blockNumber } as const;
+    const [balance, allowance] = await Promise.all([
+      rpc.readContract({
+        ...token,
+        functionName: 'balanceOf',
+        args: [account],
+      }),
+      rpc.readContract({
+        ...token,
+        functionName: 'allowance',
+        args: [account, route.poolVault],
+      }),
+    ]);
+    return { balance, allowance };
+  });
 }
 
 export async function ownedShares(d: PooledDeployment, account: Address) {
   const { coord } = await requireRegistry(d);
-  const block = await coord.getBlock();
-  const share = { ...shareRegister(d), blockNumber: block.number };
-  const [owned, locked] = await Promise.all([
-    coord.readContract({ ...share, functionName: 'shares', args: [account] }),
-    coord.readContract({ ...share, functionName: 'locked', args: [account] }),
-  ]);
-  return {
-    owned,
-    locked,
-    blockNumber: block.number,
-    timestamp: block.timestamp,
-  };
+  return readPoolBlock(d, d.coordinator.chainId, async (blockNumber) => {
+    const share = { ...shareRegister(d), blockNumber };
+    const [owned, locked] = await Promise.all([
+      coord.readContract({ ...share, functionName: 'shares', args: [account] }),
+      coord.readContract({ ...share, functionName: 'locked', args: [account] }),
+    ]);
+    return { owned, locked };
+  });
 }
 
 export async function lpRequests(d: PooledDeployment, account: Address) {

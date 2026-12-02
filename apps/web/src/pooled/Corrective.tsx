@@ -28,7 +28,15 @@ import {
   when,
 } from './local.js';
 import type { PoolContext } from './PoolPages.js';
-import { Flow, PageHead, Panel, Receipt, Reference, SignButton } from './ui.js';
+import {
+  Flow,
+  PageHead,
+  Panel,
+  Receipt,
+  Reference,
+  Select,
+  SignButton,
+} from './ui.js';
 import { blockedReason } from './treasury-data.js';
 
 function decodeQuote(quote: PooledQuoteView) {
@@ -247,7 +255,7 @@ export function Corrective({
           <div className="p02-form">
             <label>
               Source chain
-              <select
+              <Select
                 value={chain}
                 onChange={(e) => {
                   setChain(Number(e.target.value));
@@ -259,7 +267,7 @@ export function Corrective({
                     {chainName(r.chainId)}
                   </option>
                 ))}
-              </select>
+              </Select>
             </label>
             <label>
               Corrective amount (USDC)
