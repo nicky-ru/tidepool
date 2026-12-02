@@ -307,6 +307,16 @@ function accountFrom(addresses: readonly string[]) {
   return selected && isAddress(selected) ? selected : undefined;
 }
 
+function parseWalletChainId(value: unknown) {
+  if (
+    typeof value !== 'number' &&
+    (typeof value !== 'string' || !/^(?:0x[\da-f]+|\d+)$/i.test(value))
+  )
+    return undefined;
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : undefined;
+}
+
 export function useWallet() {
   const initialIdentity = {
     account: undefined as Address | undefined,
@@ -328,7 +338,6 @@ export function useWallet() {
     const provider = injected();
     if (!provider) return;
     let accountChanged = false;
-    let chainChanged = false;
     let active = true;
     const onAccount = (addresses: readonly string[]) => {
       accountChanged = true;
@@ -337,11 +346,13 @@ export function useWallet() {
       setError('');
     };
     const onChain = (chain: string) => {
-      chainChanged = true;
-      setChain(Number(chain));
+      setChain(parseWalletChainId(chain));
       setError('');
     };
-    const disconnect = () => onAccount([]);
+    const disconnect = () => {
+      onAccount([]);
+      setChain(undefined);
+    };
     provider.on?.('accountsChanged', onAccount);
     provider.on?.('chainChanged', onChain);
     provider.on?.('disconnect', disconnect);
@@ -353,12 +364,6 @@ export function useWallet() {
         if (active) setReady(true);
       },
     );
-    void provider.request({ method: 'eth_chainId' }).then(
-      (chain) => {
-        if (active && !chainChanged) onChain(chain);
-      },
-      () => undefined,
-    );
     return () => {
       active = false;
       provider.removeListener?.('accountsChanged', onAccount);
@@ -366,6 +371,30 @@ export function useWallet() {
       provider.removeListener?.('disconnect', disconnect);
     };
   }, [updateAccount]);
+
+  useEffect(() => {
+    const provider = injected();
+    if (!provider || !account || chainId !== undefined) return;
+    let active = true;
+    let retry: number | undefined;
+    const readChain = async () => {
+      const value = await provider
+        .request({ method: 'eth_chainId' })
+        .catch(() => undefined);
+      if (!active) return;
+      const id = parseWalletChainId(value);
+      if (id === undefined) {
+        retry = window.setTimeout(() => void readChain(), 2000);
+      } else {
+        setChain((current) => current ?? id);
+      }
+    };
+    void readChain();
+    return () => {
+      active = false;
+      window.clearTimeout(retry);
+    };
+  }, [account, chainId]);
 
   async function connect() {
     const provider = injected();
@@ -377,7 +406,6 @@ export function useWallet() {
       await provider.request({ method: 'eth_requestAccounts' });
       const addresses = await provider.request({ method: 'eth_accounts' });
       updateAccount(addresses);
-      setChain(Number(await provider.request({ method: 'eth_chainId' })));
       setError(addresses.length ? '' : 'Choose an account in your wallet.');
     } catch (error) {
       setError(message(error));
@@ -410,10 +438,16 @@ export function useWallet() {
           transport: custom(provider, { retryCount: 0 }),
         });
         await wallet.addChain({ chain });
-        if (Number(await provider.request({ method: 'eth_chainId' })) !== id)
+        if (
+          parseWalletChainId(
+            await provider.request({ method: 'eth_chainId' }),
+          ) !== id
+        )
           await switchRequest();
       }
-      setChain(Number(await provider.request({ method: 'eth_chainId' })));
+      setChain(
+        parseWalletChainId(await provider.request({ method: 'eth_chainId' })),
+      );
       setError('');
     } catch (error) {
       setError(message(error));

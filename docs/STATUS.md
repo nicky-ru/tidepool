@@ -127,3 +127,27 @@ The worker opened match `0x505b25274dcaef012406fb163e30db88b8afd8ac93cbbb784dae6
 November 26, 2026. The web app now opens Treasury at the root and redirects the old testnet entry to Treasury. The pooled launchers and buyer use the v0.2 flow. Historical evidence retains the deployed identifiers. Solidity contracts and signing domains are unchanged. The [frontend handoff](v0.2/frontend-handoff.md) and [walkthrough](v0.2/testnet-walkthrough.md) cover merchant, LP and operator journeys. The next-iteration agent demo has acceptance criteria in the handoff.
 
 The [fee report](evidence/pooled-testnet-002-costs.md) reconciles the walkthrough and records its coverage. The [public-release review](v0.2/public-release.md) documents the Git audit and outstanding hosted gateway, persistent backend and preview checks. Local verification passed 42 Vitest checks, 65 Hardhat tests and four Playwright journeys. Browser fixtures use dedicated service ports so running the tests alongside the testnet services preserves their state.
+
+## GitHub Actions verification
+
+The `pnpm verify` step now allows 4 GiB of Node old-space heap. ESLint exhausted the hosted runner's default heap during the previous `main` run. [Previous hosted failure](https://github.com/nicky-ru/tidepool/actions/runs/45657749404)
+
+Hosted verification passed on `a8e2c27` in 5 minutes 11 seconds. The Ubuntu job passed 42 Vitest tests, 65 Hardhat tests, all four Chromium tests, and the generated-interface drift check. [Passing GitHub Actions run](https://github.com/nicky-ru/tidepool/actions/runs/45659063591)
+
+## Autonomous agent treasury setup
+
+The [agent setup runbook](v0.2/agent-setup.md) covers discovery, sponsored x402 checkout, headless wallet execution and resuming the same job. The dedicated local three-chain journey paid 10,000 atomic USDC, confirmed a wallet-owned vault and Sweep mandate, repeated the client with its original journal, verified LP share credit, and retrieved the source debit, destination payout and fee allocation for completed match `0x9ead4f691c4e535ac99202469ecf39b3d320395229748d5bc9decbe6a84fc11a`. Public HTTPS checkout, public testnet agent execution and independent-client portability still require separate verification.
+
+## Treasury onboarding and first payment
+
+Treasury guides a merchant through choosing a checkout chain, opening a wallet-owned vault and signing payment settings. The report link becomes available after the current settings advertise a payment option. Recent payments show successful x402 report purchases with the credited vault and a transaction reference. Receipt links remain usable after payment settings expire.
+
+Local verification in an isolated Treasury snapshot passed 43 Vitest tests, the merchant and contracts typechecks, and five Chromium cases across two runs. The 1440 px and 390 px merchant journeys each paid an actual report on the local EVMs and confirmed that the receipt matched the credited vault and transaction after refresh. The journeys also exercised failed vault reads, wrong-network setup, rejected signatures, saved settings awaiting advertisement, expiry and account changes. The web build, changed-file ESLint and changed-file formatting passed. Hosted CI and public testnet verification are pending for this change.
+
+Local verification passed `pnpm test:agent` and `pnpm verify`, including 54 Vitest checks, 65 contract tests and five browser tests. The browser run used separate service and RPC ports alongside ongoing UI work.
+
+## Vault-first Treasury
+
+Treasury starts with Vaults, Rebalancing, and Withdraw funds. Each open vault links to its own payment settings. The add-vault flow shows the confirmed vault and its configuration link. Rebalancing and withdrawals have dedicated pages. Withdrawals show available and reserved USDC and the receiving wallet before transaction review.
+
+Local verification passed six Chromium tests, including the vault-first journeys at 1440 px and 390 px and the pooled-product regression. Web typechecking, changed-file ESLint, and formatting passed.

@@ -1,4 +1,5 @@
 import { abis } from '@reactive402/shared';
+import { readAgentPreference } from './agent-preferences.js';
 import {
   derivedPooledMerchant,
   pooledAbis,
@@ -153,6 +154,7 @@ export class PooledTreasury {
     readonly readAccounting: () => Promise<
       Pick<PooledTreasuryView, 'costs' | 'sponsorship' | 'sponsorFunding'>
     > = async () => ({ costs: [], sponsorship: [], sponsorFunding: [] }),
+    readonly agentPreferenceDirectory?: string,
   ) {
     this.coord = this.client(deployment.coordinator.chainId);
   }
@@ -891,7 +893,17 @@ export class PooledTreasury {
       const endpoint = await this.acceptance
         .published(merchant.merchantId)
         .catch(() => null);
-      const preference = endpoint?.document.treasury;
+      const agentPreference =
+        vaults && revision > 0n && this.agentPreferenceDirectory
+          ? await readAgentPreference(
+              this.agentPreferenceDirectory,
+              deployment,
+              merchant,
+              revision,
+              freshness,
+            ).catch(() => null)
+          : null;
+      const preference = agentPreference ?? endpoint?.document.treasury;
       const options =
         preference?.policyRevision === revision.toString() ? preference : null;
       const rules = await Promise.all(
@@ -1070,7 +1082,7 @@ export class PooledTreasury {
         }
         const result = reason
           ? { reason, observation: null }
-          : endpoint && (!preference || options)
+          : (agentPreference || endpoint) && (!preference || options)
             ? this.evaluate(
                 source,
                 rule,

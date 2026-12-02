@@ -26,7 +26,7 @@ import {
   useWallet,
   when,
 } from './local.js';
-import { Brand, Chip, Notice, PageHead, StateStrip } from './ui.js';
+import { Brand, Notice, PageHead, StateStrip } from './ui.js';
 import './pooled.css';
 
 export default function PooledApp() {
@@ -137,7 +137,30 @@ export default function PooledApp() {
   else if (entry === 'treasury' && scope === 'intents' && id && isHash(id))
     content = <IntentPage {...context} id={id} operatorView={false} />;
   else if (entry === 'treasury')
-    content = <Treasury {...context} correctiveView={scope === 'corrective'} />;
+    content = (
+      <Treasury
+        {...context}
+        correctiveView={scope === 'corrective'}
+        section={
+          scope === 'rebalancing' || scope === 'withdraw'
+            ? { kind: scope }
+            : scope === 'vaults'
+              ? id === 'new'
+                ? { kind: 'add-vault' }
+                : { kind: 'vault', chainId: Number(id) }
+              : undefined
+        }
+        paymentReceipt={
+          scope === 'receipts' &&
+          id &&
+          /^\d+$/.test(id) &&
+          operatorId &&
+          isHash(operatorId)
+            ? { chainId: Number(id), hash: operatorId }
+            : undefined
+        }
+      />
+    );
   else if (entry === 'liquidity') content = <Liquidity {...context} />;
   else if (scope && scope === context.deployment.pool.poolId)
     content = <PoolDetail {...context} />;
@@ -150,6 +173,29 @@ export default function PooledApp() {
     );
   else content = <Pools {...context} />;
 
+  const treasuryHome = entry === 'treasury' && !scope;
+  const treasuryStatus = context && (
+    <StateStrip>
+      <span>
+        {stale
+          ? 'Stale treasury read'
+          : view
+            ? 'Live treasury read'
+            : treasury.error
+              ? 'Treasury read unavailable'
+              : 'Reading treasury'}
+        {view && <> · {when(view.timestamp)}</>}
+      </span>
+      <button
+        className="p02-text-button"
+        type="button"
+        onClick={treasury.refresh}
+      >
+        <RefreshCw size={14} aria-hidden="true" />
+        {stale || treasury.error ? 'Retry data' : 'Refresh data'}
+      </button>
+    </StateStrip>
+  );
   return (
     <div className="p02-shell">
       <a className="p02-skip" href="#workspace-content">
@@ -157,10 +203,7 @@ export default function PooledApp() {
       </a>
       <header className="p02-top">
         <div className="p02-top-inner">
-          <div className="p02-top-brand">
-            <Brand operator={operator} />
-            <Chip>{deployment?.release ?? 'Pooled treasury'}</Chip>
-          </div>
+          <Brand operator={operator} />
           <nav
             className="p02-nav"
             aria-label={operator ? 'Operator' : 'Participant'}
@@ -210,29 +253,9 @@ export default function PooledApp() {
         key={`${deployment?.deploymentId}:${wallet.account?.toLowerCase() ?? 'unconnected'}:${wallet.identity}`}
       >
         {wallet.error && <Notice alert>{wallet.error}</Notice>}
-        {context && (
-          <StateStrip>
-            <span>
-              {stale
-                ? 'Stale treasury read'
-                : view
-                  ? 'Live treasury read'
-                  : treasury.error
-                    ? 'Treasury read unavailable'
-                    : 'Reading treasury'}
-              {view && <> · {when(view.timestamp)}</>}
-            </span>
-            <button
-              className="p02-text-button"
-              type="button"
-              onClick={treasury.refresh}
-            >
-              <RefreshCw size={14} aria-hidden="true" />
-              {stale || treasury.error ? 'Retry data' : 'Refresh data'}
-            </button>
-          </StateStrip>
-        )}
+        {!treasuryHome && treasuryStatus}
         {content}
+        {treasuryHome && treasuryStatus}
       </main>
       <footer className="p02-footer">
         <span>Tidepool · Pooled treasury</span>

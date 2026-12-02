@@ -7,6 +7,10 @@ import keystore from '@nomicfoundation/hardhat-keystore';
 import { testnetNetworks } from './scripts/testnet-networks.js';
 import localProfile from '../../docs/v0.2/local-profile.json' with { type: 'json' };
 
+const localRpcPortOffset = Number(
+  process.env.POOLED_BROWSER_RPC_PORT_OFFSET ?? 0,
+);
+
 const compiler = {
   version: '0.8.29',
   settings: { optimizer: { enabled: true, runs: 200 }, evmVersion: 'paris' },
@@ -94,7 +98,11 @@ export default defineConfig({
     ...Object.fromEntries(
       localProfile.networks.map(({ name, chainId, port }) => [
         name + 'Rpc',
-        { type: 'http' as const, chainId, url: 'http://127.0.0.1:' + port },
+        {
+          type: 'http' as const,
+          chainId,
+          url: 'http://127.0.0.1:' + (port + localRpcPortOffset),
+        },
       ]),
     ),
     ...Object.fromEntries(

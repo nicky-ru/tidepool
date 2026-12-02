@@ -191,3 +191,58 @@ test('stale configuration and failed refresh do not extend freshness', async () 
   expect((await fetch(`${t.url}/report`)).status).toBe(503);
   expect(t.charges()).toBe(0);
 });
+
+test('paid report history scopes receipts, deduplicates replays and finds older payments', async () => {
+  const { url, store } = await setup();
+  const requirement = (await quote(url)).accepts[0]!;
+  const payload = await sign(requirement);
+  const report = {
+    schema: 'reactive402.merchant-report.v2',
+    deploymentId: 'deployment',
+    merchantId: 'merchant',
+  };
+  const hash = (n: number) => '0x' + n.toString(16).padStart(64, '0');
+  const chainId = Number(requirement.network.split(':')[1]);
+  function prepare(key: string, scope = report) {
+    store.prepare(key, JSON.stringify(scope), payload, requirement);
+  }
+  function settle(key: string, n: number, success = true) {
+    store.settled(key, {
+      network: requirement.network,
+      transaction: hash(n),
+      success,
+    });
+  }
+  for (let i = 1; i <= 22; i++) {
+    prepare(String(i));
+    settle(String(i), i);
+  }
+  prepare('replay');
+  settle('replay', 22);
+  prepare('pending');
+  prepare('failed');
+  settle('failed', 23, false);
+  prepare('other merchant', { ...report, merchantId: 'other' });
+  settle('other merchant', 24);
+  prepare('other deployment', { ...report, deploymentId: 'other' });
+  settle('other deployment', 25);
+  const history = store.paidReceipts(report.deploymentId, report.merchantId);
+  expect(history.map((r) => r.transactionHash)).toEqual(
+    Array.from({ length: 20 }, (_, i) => hash(22 - i)),
+  );
+  const detail = (id: number, tx: string) =>
+    store.paidReceipts(report.deploymentId, report.merchantId, {
+      chainId: id,
+      hash: tx,
+    });
+  expect(detail(chainId, hash(1))).toEqual([
+    {
+      chainId,
+      transactionHash: hash(1),
+      amount: requirement.amount,
+      vault: requirement.payTo,
+    },
+  ]);
+  expect(detail(chainId, hash(24))).toEqual([]);
+  expect(detail(chainId + 1, hash(1))).toEqual([]);
+});

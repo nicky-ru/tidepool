@@ -145,7 +145,7 @@ async function localRequest(req: IncomingMessage, res: ServerResponse) {
 
   const rpc = /^\/rpc\/([0-9]+)$/.exec(path);
   const merchant =
-    /^\/merchants\/0x[0-9a-fA-F]{64}\/(endpoint|accepts|ready|report)$/.exec(
+    /^\/merchants\/0x[0-9a-fA-F]{64}\/(endpoint|accepts|ready|report|receipts(?:\/[0-9]+\/0x[0-9a-fA-F]{64})?)$/.exec(
       path,
     );
   const headers = new Headers();

@@ -19,7 +19,8 @@
     "knip": "knip",
     "duplicates": "jscpd .",
     "test:e2e": "playwright test",
-    "verify": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm build && pnpm knip && pnpm duplicates && pnpm test:e2e"
+    "verify": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm build && pnpm knip && pnpm duplicates && pnpm test:e2e",
+    "test:agent": "tsx packages/contracts/test-support/agent-journey.ts"
   },
   "devDependencies": {
     "turbo": "2.11.11",

@@ -283,6 +283,7 @@ test('merchant credentials scope discovery, payment sponsorship and durable repl
     {
       deploymentId,
       routes: async (id) => (id === first ? (accepting ? [a] : []) : [b]),
+      setupService: { merchantId: first, network: a.network },
     },
   );
   const firstKey = 'first-merchant-facilitator-key';
@@ -319,6 +320,29 @@ test('merchant credentials scope discovery, payment sponsorship and durable repl
   expect(await (await request(secondKey, '/supported')).json()).toMatchObject({
     kinds: [{ network: b.network }],
   });
+  const setup = { ...a, extra: { ...a.extra, endpointId: 'treasury-setup' } };
+  const setupBody = {
+    paymentPayload: await signedTestPayment(setup),
+    paymentRequirements: setup,
+  };
+  expect(
+    await (await request(firstKey, '/verify', setupBody)).json(),
+  ).toMatchObject({ isValid: true });
+  expect(
+    await (await request(secondKey, '/verify', setupBody)).json(),
+  ).toMatchObject({ isValid: false });
+  const otherPayee = {
+    ...b,
+    extra: { ...b.extra, endpointId: 'treasury-setup' },
+  };
+  expect(
+    await (
+      await request(secondKey, '/verify', {
+        paymentPayload: await signedTestPayment(otherPayee),
+        paymentRequirements: otherPayee,
+      })
+    ).json(),
+  ).toMatchObject({ isValid: false });
   const payload = await signedTestPayment(a);
   const body = { paymentPayload: payload, paymentRequirements: a };
   expect(

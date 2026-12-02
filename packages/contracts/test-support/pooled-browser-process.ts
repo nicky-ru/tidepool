@@ -26,6 +26,7 @@ const contracts = ['--filter', '@reactive402/contracts'];
 
 export async function withPooledBrowser<T>(
   test: (fixture: Awaited<ReturnType<typeof start>>) => Promise<T>,
+  extraPortOffset = Number(process.env.POOLED_TEST_PORT_OFFSET ?? 0),
 ) {
   const processes: ReturnType<typeof launch>[] = [];
   function processFor(args: string[], env: NodeJS.ProcessEnv = {}) {
@@ -35,8 +36,11 @@ export async function withPooledBrowser<T>(
   }
   async function start() {
     const urls = new Map<number, string>();
+    const portOffset = 10_000 + extraPortOffset;
+    const servicePort = (port: number) => String(port + extraPortOffset);
     for (const { name, port, chainId } of profile.networks) {
-      urls.set(chainId, `http://127.0.0.1:${port}`);
+      const fixturePort = port + portOffset;
+      urls.set(chainId, `http://127.0.0.1:${fixturePort}`);
       const node = processFor([
         ...contracts,
         'exec',
@@ -47,24 +51,28 @@ export async function withPooledBrowser<T>(
         '--hostname',
         '127.0.0.1',
         '--port',
-        String(port),
+        String(fixturePort),
       ]);
       await waitFor(() => node.output().includes('Started HTTP'), [node]);
     }
-    const deployed = await processFor([
-      ...contracts,
-      'deploy:pooled-local',
-    ]).success();
+    const rpcEnv = {
+      POOLED_BROWSER_RPC_PORT_OFFSET: String(portOffset),
+      RPC_URLS_JSON: JSON.stringify(Object.fromEntries(urls)),
+    };
+    const deployed = await processFor(
+      [...contracts, 'deploy:pooled-local'],
+      rpcEnv,
+    ).success();
     const path = /^Local deployment manifest: (.+)$/m.exec(deployed)?.[1];
     if (!path) throw new Error('Missing deployment manifest');
     const deployment = parsePooledDeployment(await readFile(path, 'utf8'));
     const env = {
       POOLED_DEPLOYMENT: path,
-      RPC_URLS_JSON: JSON.stringify(Object.fromEntries(urls)),
-      POOLED_MERCHANT_URL: 'http://127.0.0.1:18301',
-      FACILITATOR_URL: 'http://127.0.0.1:18302',
-      POOLED_TREASURY_URL: 'http://127.0.0.1:18303',
-      POOLED_TREASURY_PORT: '18303',
+      ...rpcEnv,
+      POOLED_MERCHANT_URL: 'http://127.0.0.1:' + servicePort(18301),
+      FACILITATOR_URL: 'http://127.0.0.1:' + servicePort(18302),
+      POOLED_TREASURY_URL: 'http://127.0.0.1:' + servicePort(18303),
+      POOLED_TREASURY_PORT: servicePort(18303),
     };
     await processFor([...contracts, 'setup:pooled-services'], env).success();
     function serviceArgs(pkg: string, role: string, source: string) {
@@ -83,11 +91,11 @@ export async function withPooledBrowser<T>(
       processFor([...contracts, 'relay:pooled-local'], env),
       processFor(serviceArgs('facilitator', 'facilitator', 'local'), {
         ...env,
-        PORT: '18302',
+        PORT: servicePort(18302),
       }),
       processFor(serviceArgs('merchant-api', 'merchant', 'local'), {
         ...env,
-        PORT: '18301',
+        PORT: servicePort(18301),
       }),
       processFor(
         serviceArgs('merchant-api', 'treasury', 'pooled-treasury-local'),
@@ -109,7 +117,7 @@ export async function withPooledBrowser<T>(
     const appUrl = () => /http:\/\/127\.0\.0\.1:\d+\//.exec(web.output())?.[0];
     await waitFor(appUrl, [web]);
     const treasury = async () => {
-      const response = await fetch('http://127.0.0.1:18303/treasury');
+      const response = await fetch(env.POOLED_TREASURY_URL + '/treasury');
       if (!response.ok) throw new Error('Treasury is synchronizing');
       return (await response.json()) as PooledTreasuryView;
     };

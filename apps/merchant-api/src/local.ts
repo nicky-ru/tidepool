@@ -1,3 +1,6 @@
+import express from 'express';
+import { mountAgentApi } from './agent-api.js';
+import { mountAgentDiscovery } from './agent-discovery.js';
 import { readFile } from 'node:fs/promises';
 import {
   acceptanceRevisionJournal,
@@ -27,6 +30,18 @@ const app = pooledMerchantApp({
   store,
   facilitatorUrl,
 });
+const agent = express();
+mountAgentDiscovery(agent, deployment, clients);
+mountAgentApi(
+  agent,
+  deployment,
+  clients,
+  store,
+  facilitatorUrl,
+  dynamicKey,
+  acceptance,
+);
+app.use('/api/v02', agent);
 const closeEndpoints = mountPooledEndpoints(
   app,
   acceptance,

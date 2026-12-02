@@ -1,10 +1,13 @@
 import { defineConfig } from '@playwright/test';
+const port = Number(process.env.PLAYWRIGHT_WEB_PORT ?? 4173);
+const baseURL = 'http://127.0.0.1:' + port;
 export default defineConfig({
   testDir: './e2e',
-  use: { baseURL: 'http://127.0.0.1:4173', headless: true },
+  use: { baseURL, headless: true },
   webServer: {
-    command: 'pnpm --filter @reactive402/web dev --host 127.0.0.1 --port 4173',
-    url: 'http://127.0.0.1:4173',
+    command:
+      'pnpm --filter @reactive402/web dev --host 127.0.0.1 --port ' + port,
+    url: baseURL,
     reuseExistingServer: false,
   },
   reporter: [['list'], ['html', { open: 'never' }]],

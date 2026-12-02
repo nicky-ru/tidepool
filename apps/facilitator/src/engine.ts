@@ -28,6 +28,7 @@ export class FacilitatorEngine {
     readonly merchants?: {
       deploymentId: string;
       routes: (merchantId: `0x${string}`) => Promise<PaymentRequirements[]>;
+      setupService?: { merchantId: string; network: Network } | undefined;
     },
   ) {}
   private sdk(network: Network, key: string) {
@@ -77,11 +78,23 @@ export class FacilitatorEngine {
     if (Boolean(this.merchants) !== Boolean(merchantId))
       throw new Error('Merchant scope required');
     if (!merchantId) return;
+    const endpoint = requirements.extra?.endpointId;
+    const service = this.merchants!.setupService;
+    if (
+      endpoint !== 'report' &&
+      !(
+        endpoint === 'treasury-setup' &&
+        service?.merchantId === merchantId &&
+        requirements.network === service.network &&
+        requirements.amount === '10000'
+      )
+    )
+      throw new Error('Endpoint scope mismatch');
     for (const option of [requirements, payload.accepted])
       if (
         option.extra?.merchantId !== merchantId ||
         option.extra?.deploymentId !== this.merchants!.deploymentId ||
-        option.extra?.endpointId !== 'report'
+        option.extra?.endpointId !== endpoint
       )
         throw new Error('Merchant scope mismatch');
   }

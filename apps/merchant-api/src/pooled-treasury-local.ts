@@ -25,6 +25,7 @@ import {
   type Hex,
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
+import { mountAgentWorkerStatus } from './agent-status.js';
 import {
   PooledJournal,
   blockPosition,
@@ -439,6 +440,7 @@ const worker = new PooledTreasury(
   journal,
   actions,
   readAccounting,
+  process.env.POOLED_ENDPOINT_DIRECTORY,
 );
 const app = express();
 app.disable('x-powered-by');
@@ -448,6 +450,7 @@ app.use((_req, res, next) => {
   next();
 });
 let workerError: string | null = 'indexing';
+mountAgentWorkerStatus(app, deployment, journal, clients, () => workerError);
 app.get('/health', (_req, res) => {
   res.json({ status: 'running' });
 });

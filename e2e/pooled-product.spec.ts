@@ -1,4 +1,11 @@
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import {
+  expect,
+  test,
+  type APIRequestContext,
+  type Page,
+  type Route,
+  type TestInfo,
+} from '@playwright/test';
 import { withPooledBrowser } from '../packages/contracts/test-support/pooled-browser-process.js';
 import {
   derivedPooledMerchant,
@@ -17,11 +24,30 @@ async function continueToWallet(page: Page) {
   await review.getByRole('button', { name: 'Continue to wallet' }).click();
 }
 
-test('wallets outside the manifest can take payments, supply liquidity and enable a Sweep', async ({
-  page,
-  request,
-}, info) => {
+async function openTreasuryLink(page: Page, name: string, path: string) {
+  const link = page.getByRole('link', { name, exact: true });
+  await expect(link).toHaveAttribute('href', path);
+  await link.click();
+  await expect(page).toHaveURL(new URL(path, page.url()).href);
+}
+
+for (const width of [1440, 390]) {
+  test(`wallets outside the manifest can take payments, supply liquidity and enable a Sweep at ${width}px`, async ({
+    page,
+    request,
+  }, info) => {
+    await newMerchantJourney(page, request, info, width);
+  });
+}
+
+async function newMerchantJourney(
+  page: Page,
+  request: APIRequestContext,
+  info: TestInfo,
+  width: number,
+) {
   test.setTimeout(120_000);
+  await page.setViewportSize({ width, height: 950 });
   await withPooledBrowser(async (fixture) => {
     const { deployment, appUrl, urls } = fixture;
     const [source, destination] = deployment.routes;
@@ -45,11 +71,31 @@ test('wallets outside the manifest can take payments, supply liquidity and enabl
     const visit = (path: string) => page.goto(new URL(path, appUrl).href);
     const txStatus = (label: string) =>
       page.getByRole('status').filter({ hasText: label });
+    const vaultRpc = `**/api/v02/rpc/${source!.chainId}`;
+    const rejectVaultRead = (route: Route) =>
+      route.fulfill({ status: 503, json: { error: 'RPC unavailable' } });
     await visit('/treasury');
     await page.getByRole('button', { name: 'Connect wallet' }).first().click();
+    for (const name of ['Vaults', 'Rebalancing', 'Withdraw funds'])
+      await expect(
+        page.getByRole('heading', { name, exact: true }),
+      ).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Add a vault' })).toBeVisible();
+    await info.attach(`treasury-home-${width}px`, {
+      body: await page.screenshot({ fullPage: true, animations: 'disabled' }),
+      contentType: 'image/png',
+    });
+    await page.route(vaultRpc, rejectVaultRead);
+    await openTreasuryLink(page, 'Add a vault', '/treasury/vaults/new');
+    await page
+      .getByLabel('Vault network')
+      .selectOption(String(source!.chainId));
+    await expect(page.getByText(/Vault status unknown/).first()).toBeVisible();
     await expect(
-      page.getByRole('button', { name: 'Edit payment chains' }),
-    ).toBeDisabled();
+      page.getByRole('button', { name: 'Switch to Base' }),
+    ).toHaveCount(0);
+    await page.unroute(vaultRpc, rejectVaultRead);
+    await page.getByRole('button', { name: 'Retry Base vault read' }).click();
     await page
       .getByRole('button', { name: 'Switch to Base', exact: true })
       .click();
@@ -78,14 +124,37 @@ test('wallets outside the manifest can take payments, supply liquidity and enabl
         args: [merchant.merchantId, BigInt(source!.chainId)],
       });
     expect(await enrollment()).toMatch(/^0x0+$/);
-    await page.getByRole('button', { name: 'Edit payment chains' }).click();
-    await page.getByRole('checkbox', { name: 'Base', exact: true }).check();
+    const configPath = `/treasury/vaults/${source!.chainId}`;
+    await openTreasuryLink(page, 'Configure Base vault', configPath);
+    await page.getByRole('button', { name: 'Set up Base payments' }).click();
+    await expect(
+      page.getByRole('checkbox', { name: 'Base', exact: true }),
+    ).toBeChecked();
     await expect(
       page.getByRole('checkbox', { name: 'Unichain', exact: true }),
-    ).toBeDisabled();
-    await page.getByRole('button', { name: 'Review acceptance' }).click();
-    await page.getByRole('button', { name: 'Save acceptance' }).click();
-    const report = page.getByRole('link', { name: 'Open x402 report' });
+    ).toHaveCount(0);
+    await page.getByRole('button', { name: 'Review payment settings' }).click();
+    await page.evaluate(() => window.pooledTestWallet.declineNextSignature());
+    const save = page.getByRole('button', { name: 'Save payment settings' });
+    await save.click();
+    await expect(
+      page.getByRole('alert').filter({ hasText: 'Wallet request declined' }),
+    ).toBeVisible();
+    const optionsPath = `**/api/v02/merchants/${merchant.merchantId}/accepts`;
+    await page.route(optionsPath, async (route) => {
+      const response = await route.fetch();
+      const options = await response.json();
+      await route.fulfill({ response, json: { ...options, accepts: [] } });
+    });
+    await save.click();
+    await expect(
+      page.getByText(/Settings saved. Tidepool is waiting/),
+    ).toBeVisible();
+    await expect(
+      page.getByRole('link', { name: 'Open payment link' }),
+    ).toHaveCount(0);
+    await page.unroute(optionsPath);
+    const report = page.getByRole('link', { name: 'Open payment link' });
     await expect(report).toBeVisible();
     const reportUrl = new URL((await report.getAttribute('href'))!, appUrl);
     const challenge = await request.get(reportUrl.href);
@@ -101,10 +170,59 @@ test('wallets outside the manifest can take payments, supply liquidity and enabl
       (await base.reader.getTransactionReceipt({ hash: payment.transaction }))
         .status,
     ).toBe('success');
-    expect(await enrollment()).toMatch(/^0x0+$/);
+    await openTreasuryLink(page, 'Back to Treasury', '/treasury');
+    await expect(report).toBeVisible();
+    const ledger = page.getByRole('list', {
+      name: 'Incoming USDC payments',
+    });
+    const incoming = ledger.getByRole('link', {
+      name: /Incoming.*0\.01 USDC.*Base.*Paid/i,
+    });
+    await expect(incoming).toHaveCount(1);
+    await expect(incoming).toHaveAttribute(
+      'href',
+      `/treasury/receipts/${source!.chainId}/${payment.transaction}`,
+    );
+    await incoming.focus();
+    await page.keyboard.press('Enter');
     await expect(
-      page.getByRole('definition').filter({ hasText: '0.01 USDC' }),
+      page.getByRole('heading', { name: 'Payment receipt' }),
     ).toBeVisible();
+    await page.reload();
+    await expect(page.getByText(vault, { exact: true })).toBeVisible();
+    await expect(
+      page.getByText(payment.transaction, { exact: true }),
+    ).toBeVisible();
+    await info.attach(`first-paid-receipt-${width}px`, {
+      body: await page.screenshot(),
+      contentType: 'image/png',
+    });
+    await page.getByRole('link', { name: 'Back to Treasury' }).click();
+    await expect(incoming).toHaveCount(1);
+    const endpointPath = `**/api/v02/merchants/${merchant.merchantId}/endpoint`;
+    await page.route(endpointPath, async (route) => {
+      const response = await route.fetch();
+      const record = await response.json();
+      await route.fulfill({
+        response,
+        json: { ...record, document: { ...record.document, expiresAt: '1' } },
+      });
+    });
+    await expect(report).toHaveCount(0);
+    await expect(incoming).toHaveCount(1);
+    await openTreasuryLink(page, 'Configure Base vault', configPath);
+    await expect(
+      page.getByRole('button', { name: 'Renew payment settings' }),
+    ).toBeVisible();
+    await page.unroute(endpointPath);
+    await expect(report).toBeVisible();
+    await openTreasuryLink(page, 'Back to Treasury', '/treasury');
+    expect(await enrollment()).toMatch(/^0x0+$/);
+    const vaults = page.locator('section').filter({
+      has: page.getByRole('heading', { name: 'Vaults', exact: true }),
+    });
+    await expect(vaults).toContainText('0.01 USDC');
+    await openTreasuryLink(page, 'Withdraw funds', '/treasury/withdraw');
     await page.getByRole('button', { name: 'Withdraw free USDC' }).click();
     await page.getByLabel('Withdrawal amount (USDC)').fill('0.000001');
     await page.getByRole('button', { name: 'Review vault withdrawal' }).click();
@@ -112,6 +230,7 @@ test('wallets outside the manifest can take payments, supply liquidity and enabl
     await expect(txStatus('Merchant vault withdrawal')).toContainText(
       'Transaction confirmed on this chain.',
     );
+    await openTreasuryLink(page, 'Back to Treasury', '/treasury');
     expect(await enrollment()).toMatch(/^0x0+$/);
 
     expect((await fixture.addBaseReceipts(lp, 10_000_000n)).status).toBe(
@@ -153,6 +272,7 @@ test('wallets outside the manifest can take payments, supply liquidity and enabl
       owner,
     );
     await visit('/treasury');
+    await openTreasuryLink(page, 'Set up rebalancing', '/treasury/rebalancing');
     await page.getByRole('button', { name: 'Configure rebalancing' }).click();
     await page.getByLabel('Trigger amount (USDC)').fill('0.009999');
     await page.getByLabel('Lot amount (USDC)').fill('0.005');
@@ -247,7 +367,7 @@ test('wallets outside the manifest can take payments, supply liquidity and enabl
       ),
     });
   });
-});
+}
 
 async function capture(page: Page, info: TestInfo, surface: string) {
   for (const [size, width, height] of [
@@ -388,15 +508,20 @@ test('pooled product journeys use wallet transactions and restored protocol stat
     );
     await visit('/treasury');
     await expect(
+      page.getByRole('heading', { name: 'Vaults', exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole('link', { name: 'Open payment link' }),
+    ).toBeVisible();
+    await expect(
       page.getByRole('heading', { name: 'Your merchant balances' }),
-    ).toBeVisible();
-    await expect(page.getByText('Accepting', { exact: true })).toHaveCount(2);
-    await capture(page, info, 'merchant-buckets');
+    ).toHaveCount(0);
+    await capture(page, info, 'merchant-treasury');
     await expect(
-      page.getByRole('button', { name: 'Edit payment chains' }),
+      page.getByRole('link', { name: 'Configure Base vault' }),
     ).toBeVisible();
     await expect(
-      page.getByRole('button', { name: 'Configure rebalancing' }),
+      page.getByRole('link', { name: 'Set up rebalancing' }),
     ).toBeVisible();
     const endpoint = new URL(
       '/api/v02/merchants/' + merchant.merchantId + '/endpoint',
@@ -413,14 +538,16 @@ test('pooled product journeys use wallet transactions and restored protocol stat
     ).toBe(400);
 
     async function saveAcceptance(both: boolean) {
-      await page.getByRole('button', { name: 'Edit payment chains' }).click();
+      await page.getByRole('button', { name: 'Edit payment settings' }).click();
       await page.getByRole('checkbox', { name: 'Unichain' }).setChecked(both);
-      await page.getByRole('button', { name: 'Review acceptance' }).click();
+      await page
+        .getByRole('button', { name: 'Review payment settings' })
+        .click();
       const switchChain = page.getByRole('button', { name: /Switch to Lasna/ });
       if (await switchChain.isVisible()) await switchChain.click();
-      await page.getByRole('button', { name: 'Save acceptance' }).click();
+      await page.getByRole('button', { name: 'Save payment settings' }).click();
       await expect(
-        page.getByRole('button', { name: 'Edit payment chains' }),
+        page.getByRole('button', { name: 'Edit payment settings' }),
       ).toBeVisible();
       const published = await (await request.get(endpoint)).json();
       expect(published.document.acceptedChainIds).toEqual(
@@ -430,12 +557,19 @@ test('pooled product journeys use wallet transactions and restored protocol stat
         200,
       );
     }
+    await openTreasuryLink(
+      page,
+      'Configure Unichain vault',
+      '/treasury/vaults/31338',
+    );
     await saveAcceptance(false);
     await saveAcceptance(true);
     expect((await request.put(endpoint, { data: original })).status()).toBe(
       409,
     );
 
+    await openTreasuryLink(page, 'Back to Treasury', '/treasury');
+    await openTreasuryLink(page, 'Set up rebalancing', '/treasury/rebalancing');
     await page.getByRole('button', { name: 'Configure rebalancing' }).click();
     await page.getByLabel('Rebalancing mode').selectOption('strict');
     await page.getByRole('button', { name: 'Review policy' }).click();
@@ -636,6 +770,7 @@ test('pooled product journeys use wallet transactions and restored protocol stat
       merchant.owner,
     );
     await visit('/treasury');
+    await openTreasuryLink(page, 'Set up rebalancing', '/treasury/rebalancing');
     await expect(
       page.getByText(
         'Available destination inventory is below the payout plus its retained floor.',

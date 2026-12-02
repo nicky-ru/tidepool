@@ -2,7 +2,9 @@
 
 Tidepool lets merchants accept x402 USDC payments into a vault and set a policy for paying out on another chain. Liquidity providers supply the Base Sepolia and Unichain Sepolia pool. Reactive Network coordinates settlement on Lasna.
 
-Start with the [frontend engineer handoff](docs/v0.2/frontend-handoff.md), [step-by-step testnet walkthrough](docs/v0.2/testnet-walkthrough.md), [live evidence](docs/evidence/README.md), or [public release checks](docs/v0.2/public-release.md). Existing package names, contract identifiers and signed protocol domains use Reactive402.
+For autonomous wallets, start with [agent treasury setup](docs/v0.2/agent-setup.md).
+
+For the browser app, start with the [frontend engineer handoff](docs/v0.2/frontend-handoff.md), [step-by-step testnet walkthrough](docs/v0.2/testnet-walkthrough.md), [live evidence](docs/evidence/README.md), or [public release checks](docs/v0.2/public-release.md). Existing package names, contract identifiers and signed protocol domains use Reactive402.
 
 ## Development
 

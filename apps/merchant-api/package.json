@@ -8,7 +8,8 @@
     "build": "tsc --outDir dist",
     "dev": "tsx src/local.ts",
     "buyer": "tsx src/buyer.ts",
-    "treasury:pooled-local": "tsx src/pooled-treasury-local.ts"
+    "treasury:pooled-local": "tsx src/pooled-treasury-local.ts",
+    "agent:setup": "tsx src/agent-client.ts"
   },
   "devDependencies": {
     "@reactive402/config-ts": "workspace:*",

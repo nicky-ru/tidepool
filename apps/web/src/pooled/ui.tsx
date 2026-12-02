@@ -16,7 +16,7 @@ export function PageHead({
   children,
   action,
 }: {
-  eyebrow: string;
+  eyebrow?: string;
   title: string;
   children: ReactNode;
   action?: ReactNode;
@@ -24,7 +24,7 @@ export function PageHead({
   return (
     <header className="p02-page-head">
       <div>
-        <p className="p02-eyebrow">{eyebrow}</p>
+        {eyebrow && <p className="p02-eyebrow">{eyebrow}</p>}
         <h1>{title}</h1>
         <p>{children}</p>
       </div>

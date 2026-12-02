@@ -56,4 +56,4 @@ The local bridge accompanies the Vite development server. The built client also 
 pnpm exec playwright test e2e/pooled-product.spec.ts --workers=1
 ```
 
-The browser fixture provisions a fresh deployment, supplies test assets and launches the normal local entry points. Keep the local demo stopped when running it so the fixture can bind the local RPC and service ports. Playwright attaches desktop and narrow-screen views to its HTML report.
+The browser fixture provisions a fresh deployment, supplies test assets and launches the normal local entry points. The fixture uses RPC ports 19545–19547 and service ports 18301–18303 so it can run alongside the local demo. Playwright attaches desktop and narrow-screen views to its HTML report.

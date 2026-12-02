@@ -1,10 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import {
   acceptanceRevisionJournal,
+  derivedPooledMerchant,
   PooledAcceptance,
   pooledServiceEnvironment,
 } from '@reactive402/shared/pooled';
-import type { Hex } from 'viem';
+import { getAddress, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import {
   createFacilitatorApp,
@@ -57,6 +58,18 @@ const app = createFacilitatorApp(
     {
       deploymentId: deployment.deploymentId,
       routes: async (id) => (await acceptance.read(id)).accepts,
+      setupService: process.env.AGENT_SERVICE_OWNER
+        ? {
+            merchantId: derivedPooledMerchant(
+              deployment.deploymentId,
+              getAddress(process.env.AGENT_SERVICE_OWNER),
+            ).merchantId,
+            network:
+              deployment.release === 'pooled-testnet-002'
+                ? 'eip155:84532'
+                : 'eip155:31337',
+          }
+        : undefined,
     },
   ),
   keys,

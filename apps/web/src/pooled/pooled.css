@@ -114,7 +114,6 @@ button:not(:disabled) {
   align-items: center;
   gap: 24px;
 }
-.p02-top-brand,
 .p02-top-tools,
 .p02-brand,
 .p02-nav,
@@ -315,7 +314,7 @@ button:not(:disabled) {
   gap: 9px;
 }
 .p02-panel > h2 svg {
-  color: #3b6b58;
+  color: var(--accent);
   flex: none;
 }
 .p02-panel-subtitle {
@@ -834,9 +833,6 @@ button:not(:disabled) {
   .p02-top-inner {
     gap: 13px;
   }
-  .p02-top-brand > .p02-chip {
-    display: none;
-  }
   .p02-grid-with-side {
     grid-template-columns: minmax(0, 1.5fr) minmax(280px, 1fr);
   }
@@ -948,4 +944,129 @@ button:not(:disabled) {
     scroll-behavior: auto !important;
     transition-duration: 0s !important;
   }
+}
+
+.p02-checkout-controls,
+.p02-checkout-link,
+.p02-reference-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem 1rem;
+}
+.p02-checkout-vault {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 36rem;
+}
+.p02-checkout-controls label {
+  width: min(100%, 17rem);
+}
+.p02-checkout-select {
+  position: relative;
+}
+.p02-checkout-controls .p02-checkout-select select {
+  appearance: none;
+  padding-inline-end: 32px;
+}
+.p02-checkout-select::after {
+  content: '';
+  position: absolute;
+  inset-inline-end: 13px;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-70%) rotate(45deg);
+  pointer-events: none;
+}
+.p02-checkout-settings {
+  display: grid;
+  justify-items: start;
+  gap: 0.75rem;
+}
+.p02-checkout-details {
+  border-top: 1px solid var(--line);
+  padding-top: 0.75rem;
+}
+.p02-checkout-details summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.p02-checkout-details p {
+  margin-top: 0.75rem;
+}
+.p02-treasury-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.p02-vault-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.p02-vault-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding-block: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.p02-vault-list li > a {
+  margin-inline-start: auto;
+}
+@media (max-width: 860px) {
+  .p02-treasury-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.p02-payment-ledger {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.p02-payment-ledger li + li {
+  border-top: 1px solid var(--line);
+}
+.p02-payment-row {
+  display: grid;
+  grid-template-columns:
+    minmax(6rem, 1fr) minmax(6rem, 1fr) minmax(6rem, 1fr)
+    auto auto;
+  align-items: center;
+  justify-items: start;
+  gap: 0.5rem 1rem;
+  padding: 0.8rem;
+  border-radius: 0.5rem;
+  text-decoration: none;
+}
+.p02-payment-row:hover {
+  background: var(--ground);
+}
+.p02-payment-row > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+@media (max-width: 560px) {
+  .p02-payment-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .p02-payment-row > :is(strong, .p02-chip) {
+    justify-self: end;
+  }
+  .p02-payment-row > svg {
+    display: none;
+  }
+}
+
+.p02-payment-row .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

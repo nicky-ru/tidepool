@@ -264,7 +264,7 @@ export async function publishEndpoint(
   });
   await wallet.signer(signingChain, account);
   await authorizeMerchantEndpoint(d, merchant, { document, signature }, now);
-  await get<SignedMerchantEndpoint>(
+  return get<SignedMerchantEndpoint>(
     `/merchants/${merchant.merchantId}/endpoint`,
     'PUT',
     { document, signature },
