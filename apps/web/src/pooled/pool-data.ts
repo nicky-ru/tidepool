@@ -1,5 +1,5 @@
 import { erc20Abi, getAbiItem, isAddressEqual } from 'viem';
-import type { Address } from 'viem';
+import type { Address, Hash } from 'viem';
 import type { PooledDeployment } from '@reactive402/shared/pooled';
 import {
   client,
@@ -20,7 +20,7 @@ const observedHeights = new Map<string, bigint>();
 async function readPoolBlock<T>(
   d: PooledDeployment,
   chainId: number,
-  read: (blockNumber: bigint) => Promise<T>,
+  read: (blockNumber: bigint, blockHash: Hash) => Promise<T>,
 ) {
   const key = `${d.deploymentId}:${chainId}`;
   const previous = observedHeights.get(key);
@@ -28,7 +28,7 @@ async function readPoolBlock<T>(
   const block = await rpc.getBlock();
   if (previous !== undefined && block.number < previous)
     throw new Error('RPC head moved backwards. Refresh the chain read.');
-  const result = await read(block.number);
+  const result = await read(block.number, block.hash);
   const canonical = await rpc.getBlock({ blockNumber: block.number });
   if (canonical.hash !== block.hash)
     throw new Error('Chain history changed during the read. Refresh the pool.');
@@ -157,12 +157,224 @@ export async function ownedShares(d: PooledDeployment, account: Address) {
   const { coord } = await requireRegistry(d);
   return readPoolBlock(d, d.coordinator.chainId, async (blockNumber) => {
     const share = { ...shareRegister(d), blockNumber };
-    const [owned, locked] = await Promise.all([
+    const [owned, locked, supply] = await Promise.all([
       coord.readContract({ ...share, functionName: 'shares', args: [account] }),
       coord.readContract({ ...share, functionName: 'locked', args: [account] }),
+      coord.readContract({ ...share, functionName: 'supply' }),
     ]);
-    return { owned, locked };
+    return { owned, locked, supply };
   });
+}
+
+type FeeClose = {
+  blockNumber: bigint;
+  args: { epoch: bigint; supply: bigint; gains: readonly [bigint, bigint] };
+};
+
+export async function attributePoolFees(
+  closes: readonly FeeClose[],
+  pricedEpoch: bigint,
+  current: { supply: bigint; owned: bigint },
+  counters: readonly { fees: bigint; appliedEpoch: bigint }[],
+  historicalShares: (
+    blockNumber: bigint,
+  ) => Promise<{ supply: bigint; owned: bigint }>,
+) {
+  const { owned, supply } = current;
+  if (BigInt(closes.length) !== pricedEpoch)
+    throw new Error('Pool fee history is incomplete.');
+  let lastGains: readonly [bigint, bigint] = [0n, 0n];
+  let earned = 0n;
+  for (const [index, close] of closes.entries()) {
+    const { gains, supply: preFlowSupply } = close.args;
+    if (
+      close.args.epoch !== BigInt(index + 1) ||
+      gains[0] < lastGains[0] ||
+      gains[1] < lastGains[1]
+    )
+      throw new Error('Pool fee history is inconsistent.');
+    const fees = gains[0] - lastGains[0] + gains[1] - lastGains[1];
+    lastGains = gains;
+    if (fees === 0n) continue;
+    // Shares only change during pricing. When two epochs price in a
+    // block, a block-level archive read cannot isolate the second flow.
+    if (closes[index - 1]?.blockNumber === close.blockNumber)
+      throw new Error(
+        'Historical ownership is unavailable for this pricing block.',
+      );
+    const { owned: walletShares, supply: totalShares } = await historicalShares(
+      close.blockNumber - 1n,
+    );
+    if (
+      totalShares !== preFlowSupply ||
+      walletShares > totalShares ||
+      totalShares === 0n
+    )
+      throw new Error('Historical share ownership could not be verified.');
+    earned += (fees * walletShares) / totalShares;
+  }
+  let unpriced = 0n;
+  for (const [index, counter] of counters.entries()) {
+    const baseline = lastGains[index]!;
+    if (
+      counter.fees < baseline ||
+      counter.appliedEpoch > pricedEpoch ||
+      (counter.fees > baseline && counter.appliedEpoch !== pricedEpoch)
+    )
+      throw new Error('Pool fee observations are from different epochs.');
+    unpriced += counter.fees - baseline;
+  }
+  if (owned > supply || (unpriced > 0n && supply === 0n))
+    throw new Error('Current share ownership could not be verified.');
+  if (unpriced > 0n) earned += (unpriced * owned) / supply;
+  return earned;
+}
+
+type MinedFeeClose = FeeClose & { blockHash: Hash };
+const publicFeeHistory = new Map<string, MinedFeeClose[]>();
+
+async function feeHistory(
+  d: PooledDeployment,
+  tip: bigint,
+  pricedEpoch: bigint,
+) {
+  const coord = client(d.coordinator.chainId);
+  const share = shareRegister(d);
+  const event = getAbiItem({ abi: S, name: 'EpochClosed' });
+  const start = BigInt(d.coordinator.startBlock);
+  if (pricedEpoch === 0n) return [];
+  if (d.release === 'local-v02-001')
+    return coord.getLogs({
+      address: share.address,
+      event,
+      fromBlock: start,
+      toBlock: tip,
+      strict: true,
+    });
+
+  const key = `${d.deploymentId}:${share.address}`;
+  const previous = publicFeeHistory.get(key);
+  const last = previous?.at(-1);
+  const history: MinedFeeClose[] = [];
+  if (
+    previous &&
+    last &&
+    last.blockNumber <= tip &&
+    last.args.epoch <= pricedEpoch &&
+    (await coord.getBlock({ blockNumber: last.blockNumber })).hash ===
+      last.blockHash
+  )
+    history.push(...previous);
+
+  for (
+    let target = BigInt(history.length) + 1n;
+    target <= pricedEpoch;
+    ++target
+  ) {
+    let low = history.at(-1)?.blockNumber ?? start;
+    let high = tip;
+    // The priced epoch is monotonic. An epoch in CLOSING still belongs
+    // to the preceding share distribution until priceEpoch executes.
+    while (low < high) {
+      const mid = (low + high) / 2n;
+      const at = { ...share, blockNumber: mid };
+      const [epoch, phase] = await Promise.all([
+        coord.readContract({ ...at, functionName: 'epoch' }),
+        coord.readContract({ ...at, functionName: 'phase' }),
+      ]);
+      if ((phase === 1 ? epoch - 1n : epoch) < target) low = mid + 1n;
+      else high = mid;
+    }
+    const matches = await coord.getLogs({
+      address: share.address,
+      event,
+      args: { epoch: target },
+      fromBlock: low,
+      toBlock: low,
+      strict: true,
+    });
+    if (
+      matches.length !== 1 ||
+      matches[0]!.args.epoch !== target ||
+      matches[0]!.blockNumber !== low
+    )
+      throw new Error('Pool fee history is incomplete.');
+    history.push(matches[0]!);
+  }
+  publicFeeHistory.set(key, history);
+  return history;
+}
+
+// Fees increase the pool's equity. There is no separate per-maker fee token
+// or claim. Estimate the wallet's gross share, rounding down per interval.
+export async function lpFeesEarned(d: PooledDeployment, account: Address) {
+  const { coord } = await requireRegistry(d);
+  const chain = d.coordinator.chainId;
+  const share = shareRegister(d);
+  const { earned } = await readPoolBlock(d, chain, async (blockNumber) => {
+    const at = { ...share, blockNumber };
+    const [epoch, phase, supply, owned, counters] = await Promise.all([
+      coord.readContract({ ...at, functionName: 'epoch' }),
+      coord.readContract({ ...at, functionName: 'phase' }),
+      coord.readContract({ ...at, functionName: 'supply' }),
+      coord.readContract({
+        ...at,
+        functionName: 'shares',
+        args: [account],
+      }),
+      Promise.all(
+        d.routes.map(async ({ chainId }, index) => {
+          const [{ rpc, route }, registeredChain] = await Promise.all([
+            requireRoute(d, chainId),
+            coord.readContract({
+              ...at,
+              functionName: 'chainIds',
+              args: [BigInt(index)],
+            }),
+          ]);
+          if (registeredChain !== BigInt(chainId))
+            throw new Error('Pool basket chain order changed.');
+          return readPoolBlock(d, chainId, async (originBlock) => {
+            const vault = {
+              abi: V,
+              address: route.poolVault,
+              blockNumber: originBlock,
+            } as const;
+            const [fees, appliedEpoch] = await Promise.all([
+              rpc.readContract({
+                ...vault,
+                functionName: 'poolFeesEarned',
+              }),
+              rpc.readContract({ ...vault, functionName: 'appliedEpoch' }),
+            ]);
+            return { fees, appliedEpoch };
+          });
+        }),
+      ),
+    ]);
+    const pricedEpoch = phase === 1 ? epoch - 1n : epoch;
+    const closes = await feeHistory(d, blockNumber, pricedEpoch);
+    const earned = await attributePoolFees(
+      closes,
+      pricedEpoch,
+      { supply, owned },
+      counters,
+      async (height) => {
+        const before = { ...share, blockNumber: height };
+        const [owned, supply] = await Promise.all([
+          coord.readContract({
+            ...before,
+            functionName: 'shares',
+            args: [account],
+          }),
+          coord.readContract({ ...before, functionName: 'supply' }),
+        ]);
+        return { owned, supply };
+      },
+    );
+    return { earned };
+  });
+  return earned;
 }
 
 export async function lpRequests(d: PooledDeployment, account: Address) {

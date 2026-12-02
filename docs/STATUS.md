@@ -167,3 +167,9 @@ Pools and pool detail read inventory directly from each payment chain. A failed 
 A read-only browser check displayed 10.009990 USDC on Base Sepolia and 9.990030 USDC on Unichain Sepolia with the testnet treasury endpoint still returning `503 indexing`. The Pools list made no treasury worker requests.
 
 Six local Chromium tests passed. The pooled journey confirmed that a worker outage leaves LP review usable, an unavailable Unichain RPC leaves Base inventory visible, and an RPC outage after review blocks the wallet transaction. An unrelated pause observation timed out once and passed on rerun.
+
+## Maker position and fee earnings
+
+My liquidity shows the maker’s percentage of total pool liquidity and accepts a percentage of the available position in withdrawal requests. Estimated fee earnings use on-chain fee history and the maker’s ownership in each pricing interval. The fees accrue inside the position.
+
+Two local attribution tests passed. Local Chromium covered the 1440 px and 390 px pooled journeys, plus fee accrual after a Sweep and a 50% withdrawal review. A read-only public testnet browser check showed a 100% pool position and 0.00002 USDC in estimated fees.

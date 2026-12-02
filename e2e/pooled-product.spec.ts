@@ -7,6 +7,7 @@ import {
   type TestInfo,
 } from '@playwright/test';
 import { withPooledBrowser } from '../packages/contracts/test-support/pooled-browser-process.js';
+import { parseUsdc } from '../packages/shared/src/index.js';
 import {
   derivedPooledMerchant,
   pooledAbis,
@@ -22,6 +23,26 @@ async function continueToWallet(page: Page) {
   ).toBeVisible();
   await expect(review.getByText(/^[0-9,.]+ gas$/)).toBeVisible();
   await review.getByRole('button', { name: 'Continue to wallet' }).click();
+}
+
+function myPosition(page: Page) {
+  return page.locator('section').filter({
+    has: page.getByRole('heading', { name: 'My position', exact: true }),
+  });
+}
+
+function estimatedFees(page: Page) {
+  return myPosition(page)
+    .getByText('Estimated fees earned', { exact: true })
+    .locator('..')
+    .getByRole('definition');
+}
+
+function ownershipPercentage(page: Page) {
+  return myPosition(page)
+    .getByText('of total pool liquidity', { exact: true })
+    .locator('..')
+    .getByRole('strong');
 }
 
 async function openTreasuryLink(page: Page, name: string, path: string) {
@@ -272,11 +293,15 @@ async function newMerchantJourney(
     );
     await visit('/liquidity');
     await expect(page.getByText('Queued', { exact: true })).toBeVisible();
-    await expect(
-      page.getByText(/Pending share pricing · minimum 10 shares/),
-    ).toBeVisible();
+    await expect(ownershipPercentage(page)).toHaveText('0%');
     await fixture.advanceEpoch();
-    await expect(page.getByText('10 shares credited')).toBeVisible();
+    await expect(page.getByText('Added to your position')).toBeVisible();
+    await expect(ownershipPercentage(page)).toHaveText('4.7619%');
+    await expect(estimatedFees(page)).toHaveText('0 USDC');
+    await info.attach(`my-position-${width}px`, {
+      body: await page.screenshot({ fullPage: true }),
+      contentType: 'image/png',
+    });
     expect(
       await lasna.readContract({
         abi: pooledAbis.PoolShareRegister,
@@ -575,14 +600,22 @@ test('pooled product journeys use wallet transactions and restored protocol stat
     await expect(page.getByText('Queued', { exact: true })).toBeVisible();
     await fixture.advanceEpoch();
     await page.reload();
-    await expect(page.getByText(/10(?:\.0+)? shares credited/i)).toBeVisible();
-    await page.getByLabel('Shares to redeem').fill('5');
+    await expect(page.getByText('Added to your position')).toBeVisible();
+    await expect(ownershipPercentage(page)).toHaveText('4.7619%');
+    await page
+      .getByLabel('Percent of your available position to withdraw')
+      .fill('50');
     await page.getByRole('button', { name: 'Review withdrawal' }).click();
     await expect(
       page.getByRole('heading', { name: 'Withdrawal review' }),
     ).toBeVisible();
-    await expect(page.getByText('Base minimum')).toBeVisible();
-    await expect(page.getByText('Unichain minimum')).toBeVisible();
+    // Five of 210 total units redeem against 110 Base and 100 Unichain USDC.
+    await expect(page.getByText('Base minimum').locator('..')).toContainText(
+      '2.619047 USDC',
+    );
+    await expect(
+      page.getByText('Unichain minimum').locator('..'),
+    ).toContainText('2.380952 USDC');
     await page.unroute(workerRead);
 
     // The web bridge can read chain state but cannot issue wallet writes.
@@ -713,7 +746,8 @@ test('pooled product journeys use wallet transactions and restored protocol stat
     });
     await fixture.advanceEpoch();
     await visit('/liquidity');
-    await expect(page.getByText(/5(?:\.0+)? shares credited/i)).toBeVisible();
+    await expect(page.getByText('Added to your position')).toBeVisible();
+    await expect(ownershipPercentage(page)).toHaveText('2.3255%');
     const balanceAfter = (await fixture.treasury()).merchantBalances.find(
       (balance) =>
         balance.merchantId === merchant.merchantId && balance.chainId === 31337,
@@ -853,6 +887,19 @@ test('pooled product journeys use wallet transactions and restored protocol stat
       expect(token.totalUsdcAtomic).toBe(
         opening.tokens[index]!.totalUsdcAtomic,
       );
+
+    await page.evaluate(
+      (account) => window.pooledTestWallet.useAccount(account),
+      provider,
+    );
+    await visit('/liquidity');
+    const feeEstimate = estimatedFees(page);
+    await expect(feeEstimate).toHaveText(/^[0-9.]+ USDC$/);
+    const earned = (BigInt(complete.terms.poolFee) * 10n) / 215n;
+    expect(earned).toBeGreaterThan(0n);
+    expect(
+      parseUsdc((await feeEstimate.innerText()).replace(' USDC', '')),
+    ).toBe(earned);
 
     // Both merchants have 50 Base USDC. The earlier payout left too little
     // Unichain inventory for another Sweep. Only the flexible mandate can retain.

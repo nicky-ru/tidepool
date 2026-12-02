@@ -11,7 +11,7 @@ import type {
   PooledDeployment,
   PooledTreasuryView,
 } from '@reactive402/shared/pooled';
-import { erc20Abi, isAddressEqual } from 'viem';
+import { erc20Abi, formatUnits, isAddressEqual } from 'viem';
 import {
   chainName,
   requireRegistry,
@@ -27,6 +27,7 @@ import {
 } from './local.js';
 import {
   funding,
+  lpFeesEarned,
   lpRequests,
   ownedShares,
   poolTerms,
@@ -576,6 +577,15 @@ function Deposit({ deployment: d, wallet, refresh }: PoolContext) {
   );
 }
 
+const fullPositionPercent = 100_000_000n;
+
+function poolPercentage(units: bigint, supply: bigint) {
+  if (supply === 0n || units === 0n) return '0%';
+  const precision = 10_000n;
+  const percent = (units * 100n * precision) / supply;
+  return percent === 0n ? '<0.0001%' : `${formatUnits(percent, 4)}%`;
+}
+
 export function Liquidity(context: PoolContext) {
   const { deployment: d, wallet } = context;
   const { account } = wallet;
@@ -584,34 +594,51 @@ export function Liquidity(context: PoolContext) {
   const terms = useRead(key, () => poolTerms(d), interval);
   const position = useRead(key, () => ownedShares(d, account!), interval);
   const requests = useRead(key, () => lpRequests(d, account!), interval);
+  const fees = useRead(key, () => lpFeesEarned(d, account!), 30_000);
   const actionRefresh = () => {
     position.refresh();
     requests.refresh();
     terms.refresh();
+    fees.refresh();
   };
   const action = useAction(d, account, 'liquidity', actionRefresh);
-  const [amount, setAmount] = useState('');
+  const [percent, setPercent] = useState('');
   const [withdrawal, setWithdrawal] = useState<{
+    percentage: bigint;
     units: bigint;
     basket: [bigint, bigint];
   }>();
+  const currentPosition = position.error ? undefined : position.value;
   const valuation =
-    terms.value && position.value && !terms.error && !position.error
-      ? terms.value.supply > 0n
-        ? (position.value.owned * terms.value.nav) / terms.value.supply
+    terms.value &&
+    currentPosition &&
+    !terms.error &&
+    terms.value.supply === currentPosition.supply
+      ? currentPosition.supply > 0n
+        ? (currentPosition.owned * terms.value.nav) / currentPosition.supply
         : 0n
       : undefined;
   const unlocked =
-    position.value && position.value.owned - position.value.locked;
+    currentPosition && currentPosition.owned - currentPosition.locked;
 
-  async function quote(units: bigint) {
+  async function quote(percentage: bigint) {
+    if (percentage <= 0n || percentage > fullPositionPercent)
+      throw new Error('Enter a percentage greater than 0 and up to 100.');
     const [pool, owner] = await Promise.all([
       poolTerms(d),
       ownedShares(d, account!),
     ]);
-    if (units <= 0n || units > owner.owned - owner.locked)
-      throw new Error('Enter an amount within your unlocked shares.');
-    if (!poolIsOpen(pool) || pool.supply === 0n)
+    const units =
+      ((owner.owned - owner.locked) * percentage) / fullPositionPercent;
+    if (units === 0n)
+      throw new Error(
+        'This percentage is too small to withdraw. Enter a larger percentage.',
+      );
+    if (
+      !poolIsOpen(pool) ||
+      owner.supply === 0n ||
+      pool.supply !== owner.supply
+    )
       throw new Error(
         'Wait for the pool to reopen before reviewing redemption.',
       );
@@ -621,9 +648,9 @@ export function Liquidity(context: PoolContext) {
     ];
     if (basket[0] + basket[1] === 0n)
       throw new Error(
-        'Current free inventory cannot deliver proceeds for this share amount.',
+        'Current pool liquidity cannot cover this withdrawal amount.',
       );
-    return { units, basket };
+    return { percentage, units, basket };
   }
 
   async function confirm() {
@@ -632,8 +659,9 @@ export function Liquidity(context: PoolContext) {
         throw new Error('Review the withdrawal for this wallet.');
       const reviewed = withdrawal;
       const validate = async () => {
-        const current = await quote(reviewed.units);
+        const current = await quote(reviewed.percentage);
         if (
+          current.units !== reviewed.units ||
           current.basket.some(
             (value, index) => value !== reviewed.basket[index],
           )
@@ -657,7 +685,7 @@ export function Liquidity(context: PoolContext) {
         d.coordinator.chainId,
         account,
         request,
-        `Lock ${shares(reviewed.units)} for redemption in the next eligible epoch.`,
+        `Lock ${formatUnits(reviewed.percentage, 6)}% of your available position for withdrawal.`,
         validate,
       );
     });
@@ -666,15 +694,11 @@ export function Liquidity(context: PoolContext) {
   return (
     <>
       <PageHead eyebrow="Participant workspace" title="My liquidity">
-        Track shares, queued deposits and redemption claims for your connected
-        wallet.
+        Track your pool position, fees, deposits and withdrawals.
       </PageHead>
       {!account ? (
         <Panel title="Connect to view your position">
-          <p>
-            Your USDC and pool shares are associated with the wallet that
-            supplied liquidity.
-          </p>
+          <p>Connect the wallet you used to supply USDC.</p>
           <button type="button" onClick={() => void wallet.connect()}>
             Connect wallet
           </button>
@@ -683,33 +707,65 @@ export function Liquidity(context: PoolContext) {
         <>
           <div className="p02-grid-with-side">
             <div className="p02-stack">
-              <Panel title="Pool position" icon={<Droplets size={21} />}>
+              <Panel title="My position" icon={<Droplets size={21} />}>
                 <div className="p02-hero-stat">
                   <strong>
-                    {position.value ? shares(position.value.owned) : 'Unknown'}
+                    {currentPosition
+                      ? poolPercentage(
+                          currentPosition.owned,
+                          currentPosition.supply,
+                        )
+                      : 'Unknown'}
                   </strong>
-                  <span>Base / Unichain pool</span>
+                  <span>of total pool liquidity</span>
                 </div>
                 <dl className="p02-summary">
                   <div>
-                    <dt>Estimated pool value</dt>
+                    <dt>Estimated position value</dt>
                     <dd>{usd(valuation)}</dd>
                   </div>
                   <div>
-                    <dt>Unlocked shares</dt>
+                    <dt>Available position</dt>
                     <dd>
-                      {unlocked === undefined ? 'Unknown' : shares(unlocked)}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Shares in withdrawal requests</dt>
-                    <dd>
-                      {position.value
-                        ? shares(position.value.locked)
+                      {currentPosition && unlocked !== undefined
+                        ? poolPercentage(unlocked, currentPosition.supply)
                         : 'Unknown'}
                     </dd>
                   </div>
+                  <div>
+                    <dt>Position in withdrawal requests</dt>
+                    <dd>
+                      {currentPosition
+                        ? poolPercentage(
+                            currentPosition.locked,
+                            currentPosition.supply,
+                          )
+                        : 'Unknown'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Estimated fees earned</dt>
+                    <dd>
+                      {fees.error
+                        ? 'Unknown'
+                        : fees.value === undefined
+                          ? 'Calculating…'
+                          : usd(fees.value)}
+                    </dd>
+                  </div>
                 </dl>
+                {fees.error && (
+                  <Notice alert>
+                    Fee history is unavailable.{' '}
+                    <button
+                      type="button"
+                      className="p02-text-button"
+                      onClick={fees.refresh}
+                    >
+                      Retry fees
+                    </button>
+                  </Notice>
+                )}
                 {position.value && (
                   <p className="p02-observation">
                     Position read {when(position.value.timestamp)} · Lasna block{' '}
@@ -729,9 +785,8 @@ export function Liquidity(context: PoolContext) {
                   </Notice>
                 )}
                 <p>
-                  Redemptions use a two-chain basket of free inventory.
-                  Estimated share value spans the pool. Only a paid local claim
-                  is spendable on that chain.
+                  Position percentages use the total pool on both networks. Fees
+                  add to pool value and are reflected in withdrawal proceeds.
                 </p>
               </Panel>
               <Panel title="Deposit requests">
@@ -770,8 +825,8 @@ export function Liquidity(context: PoolContext) {
                           {item.credited === undefined
                             ? item.state === 4
                               ? 'USDC returned'
-                              : `Pending share pricing · minimum ${shares(item.minimum)}`
-                            : `${shares(item.credited)} credited`}
+                              : 'Waiting for pool pricing'
+                            : 'Added to your position'}
                         </p>
                         <div className="p02-references">
                           <span>
@@ -847,7 +902,7 @@ export function Liquidity(context: PoolContext) {
                           <strong>
                             {exit.units === 0n
                               ? 'Released'
-                              : shares(exit.units)}
+                              : 'Withdrawal request'}
                           </strong>
                           <Chip>
                             {exit.pricedEpoch > 0n
@@ -948,7 +1003,7 @@ export function Liquidity(context: PoolContext) {
                                       d.coordinator.chainId,
                                       account,
                                       request,
-                                      `Release this request and unlock ${shares(exit.units)}.`,
+                                      'Release this request and make that portion available again.',
                                     );
                                   },
                                 )
@@ -971,10 +1026,9 @@ export function Liquidity(context: PoolContext) {
             </div>
             <Panel title="Review withdrawal" icon={<Scale size={20} />}>
               <p>
-                Withdrawals lock shares until a pricing epoch. The basket is
-                limited by current free inventory on each chain. Network fees
-                are payable in native currency and pool losses can reduce
-                proceeds.
+                Withdrawals lock the selected portion until the next eligible
+                pricing round. Proceeds depend on available USDC on each
+                network. Network fees are paid in native currency.
               </p>
               {terms.error && (
                 <Notice alert>
@@ -990,18 +1044,22 @@ export function Liquidity(context: PoolContext) {
               )}
               <div className="p02-form">
                 <label>
-                  Shares to redeem
+                  Percent of your available position to withdraw
                   <input
                     inputMode="decimal"
-                    value={amount}
+                    aria-describedby="liquidity-withdrawal-percent_help"
+                    value={percent}
                     onChange={(e) => {
-                      setAmount(e.target.value);
+                      setPercent(e.target.value);
                       setWithdrawal(undefined);
                     }}
-                    placeholder="0.00"
+                    placeholder="0–100"
                     disabled={action.busy}
                   />
                 </label>
+                <small id="liquidity-withdrawal-percent_help">
+                  Enter 100% to withdraw all of your available position.
+                </small>
                 <button
                   type="button"
                   className="p02-secondary"
@@ -1014,7 +1072,12 @@ export function Liquidity(context: PoolContext) {
                   }
                   onClick={() =>
                     void action.run('', d.coordinator.chainId, async () => {
-                      setWithdrawal(await quote(parseUsdc(amount)));
+                      const input = percent.trim().replace(/%$/, '').trim();
+                      if (!/^(?:0|[1-9]\d{0,2})(?:\.\d{1,6})?$/.test(input))
+                        throw new Error(
+                          'Enter a percentage from 0 to 100 with up to 6 decimal places.',
+                        );
+                      setWithdrawal(await quote(parseUsdc(input)));
                     })
                   }
                 >
@@ -1024,9 +1087,10 @@ export function Liquidity(context: PoolContext) {
                   <div className="p02-review">
                     <h3>Withdrawal review</h3>
                     <p>
-                      {shares(withdrawal.units)} will be locked. Each estimate
-                      rounds down to one atomic USDC unit. Your request releases
-                      its shares if either minimum is missed when priced.
+                      {formatUnits(withdrawal.percentage, 6)}% of your available
+                      position will be locked. Each estimate rounds down to the
+                      smallest USDC unit. If either minimum is missed, the pool
+                      releases the request back to your available position.
                     </p>
                     <dl className="p02-summary">
                       {d.routes.map((route, index) => (
