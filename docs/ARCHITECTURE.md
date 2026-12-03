@@ -33,7 +33,6 @@ flowchart TD
   subgraph Services["Off-Chain Services"]
     API["Merchant API (/api/v02/agent, /treasury-setups, /endpoints)"]
     Fac["Private x402 Facilitator (EIP-3009 Gas Sponsor)"]
-    Worker["Treasury Worker (Receipt Watcher & Match Opener)"]
   end
 
   subgraph Base["Base Sepolia (84532)"]
@@ -64,7 +63,6 @@ flowchart TD
   Fac -->|"Sponsored transferWithAuthorization"| BaseMVault
   Fac -->|"Sponsored transferWithAuthorization"| UniMVault
 
-  Worker -->|"Evaluate mandates & openMatch"| Coord
   BaseRouter <-->|"Evidence events & Reactive callbacks"| Coord
   UniRouter <-->|"Evidence events & Reactive callbacks"| Coord
   Coord <-->|"Read SourceRule"| Mandates
@@ -74,6 +72,8 @@ flowchart TD
   UniRouter --- UniMVault
   UniRouter --- UniPVault
 ```
+
+> **v0.3 On-Chain Automation Note:** In `pooled-testnet-002`, Reactive Lasna handles all cross-chain prepare, commit, payout, and fee-allocation callbacks on-chain, while `apps/merchant-api/src/pooled-treasury.ts` currently opens eligible matches and applies scarcity fee bands. Planned v0.3 work ports match opening and scarcity pricing directly into `PooledCoordinator` using [Reactive Cron subscriptions](https://dev.reactive.network/reactive-contracts#subscribing-to-cron-events) so no off-chain worker is required.
 
 ---
 
