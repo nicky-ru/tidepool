@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "tsc --outDir dist",
+    "build": "tsc --outDir dist && esbuild src/serverless.ts --bundle --platform=node --target=node24 --format=cjs --outfile=dist/serverless.cjs",
     "dev": "tsx src/local.ts",
     "buyer": "tsx src/buyer.ts",
     "treasury:pooled-local": "tsx src/pooled-treasury-local.ts",
@@ -14,7 +14,8 @@
   "devDependencies": {
     "@reactive402/config-ts": "workspace:*",
     "@reactive402/testkit": "workspace:*",
-    "@types/express": "5.0.6"
+    "@types/express": "5.0.6",
+    "esbuild": "0.28.2"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.2.2",

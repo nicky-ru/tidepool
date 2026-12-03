@@ -273,7 +273,7 @@ const app = express();
 app.disable('x-powered-by');
 let ready: Promise<Express> | undefined;
 
-app.use('/api', async (req, res, next) => {
+app.use(async (req, res, next) => {
   const modulePath = process.env.HOSTED_MERCHANT_MODULE;
   try {
     ready ??= modulePath

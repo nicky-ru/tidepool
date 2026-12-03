@@ -131,7 +131,7 @@ const app = express();
 app.disable('x-powered-by');
 let ready: Promise<Express> | undefined;
 
-app.use('/facilitator', async (req, res, next) => {
+app.use(async (req, res, next) => {
   const modulePath = process.env.HOSTED_FACILITATOR_MODULE;
   try {
     ready ??= modulePath
