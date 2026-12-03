@@ -15,6 +15,7 @@ import { isHash } from 'viem';
 import { IntentPage } from './IntentPage.js';
 import { Operator } from './Operator.js';
 import { Liquidity, PoolDetail, Pools } from './PoolPages.js';
+import { SweepFlowPage } from './SweepFlowGraph.js';
 import { Treasury } from './Treasury.js';
 import {
   api,
@@ -49,6 +50,7 @@ export default function PooledApp() {
   const needsTreasury =
     operator ||
     poolDetail ||
+    entry === 'flow' ||
     (entry === 'treasury' &&
       scope !== 'vaults' &&
       scope !== 'withdraw' &&
@@ -178,6 +180,7 @@ export default function PooledApp() {
       />
     );
   else if (entry === 'liquidity') content = <Liquidity {...context} />;
+  else if (entry === 'flow') content = <SweepFlowPage {...context} />;
   else if (scope && scope === context.deployment.pool.poolId)
     content = <PoolDetail {...context} />;
   else if (scope)

@@ -12,6 +12,7 @@ import {
 } from './local.js';
 import { coordinatorOperator, originLegs } from './intent-data.js';
 import type { PoolContext } from './PoolPages.js';
+import { SweepFlowGraph } from './SweepFlowGraph.js';
 import { registeredMerchant } from './treasury-data.js';
 import {
   ChainTag,
@@ -216,6 +217,12 @@ function IntentDetail({
   }
   return (
     <>
+      <Panel title="Cross-chain settlement flow" icon={<GitCommit size={22} />}>
+        <SweepFlowGraph
+          intent={intent}
+          coordinatorChainId={d.coordinator.chainId}
+        />
+      </Panel>
       <Panel title="Settlement terms" icon={<GitCommit size={22} />}>
         <Flow
           source={terms.sourceChainId}
