@@ -8,7 +8,15 @@
     "merchant": {
       "root": "apps/merchant-api",
       "framework": "express",
-      "entrypoint": "src/serverless.ts"
+      "entrypoint": "src/serverless.ts",
+      "bindings": [
+        {
+          "type": "service",
+          "service": "facilitator",
+          "format": "url",
+          "env": "FACILITATOR_URL"
+        }
+      ]
     },
     "facilitator": {
       "root": "apps/facilitator",

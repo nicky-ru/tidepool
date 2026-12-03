@@ -24,15 +24,16 @@ export interface ResourceRecord {
   settled: boolean;
   receipt?: SettleResponse;
 }
+type DurableResult<T> = T | Promise<T>;
 export interface ResourceStore {
-  get(key: string): ResourceRecord | null;
+  get(key: string): DurableResult<ResourceRecord | null>;
   prepare(
     key: string,
     body: string,
     payload: PaymentPayload,
     requirements: PaymentRequirements,
-  ): ResourceRecord;
-  settled(key: string, receipt?: SettleResponse): void;
+  ): DurableResult<ResourceRecord>;
+  settled(key: string, receipt?: SettleResponse): DurableResult<void>;
 }
 const reportService = 'Merchant treasury report';
 const setupService = 'Tidepool treasury setup';
@@ -43,6 +44,14 @@ export interface MerchantPaymentReceipt {
   transactionHash: `0x${string}`;
   vault: `0x${string}`;
   amount: string;
+}
+
+export interface MerchantReceiptStore extends ResourceStore {
+  paidReceipts(
+    deploymentId: string,
+    merchantId: string,
+    detail?: { chainId: number; hash: string },
+  ): DurableResult<MerchantPaymentReceipt[]>;
 }
 
 export class SqliteResourceStore implements ResourceStore {

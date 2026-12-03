@@ -4,6 +4,9 @@ reports/
 **/*.sqlite*
 **/*.pem
 **/*.key
-packages/contracts/ignition/deployments/
+packages/contracts/ignition/deployments/*
+!packages/contracts/ignition/deployments/testnet-001/
+packages/contracts/ignition/deployments/testnet-001/*
+!packages/contracts/ignition/deployments/testnet-001/contracts.json
 test-results/
 playwright-report/

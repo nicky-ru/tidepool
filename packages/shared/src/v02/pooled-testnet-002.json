@@ -1,0 +1,47 @@
+{
+  "protocolVersion": "0.2",
+  "release": "pooled-testnet-002",
+  "deploymentId": "0x7a8ca220d89fb2ee78d2b5a682e1ed872efd4211fd757d460d4fa1152f54147e",
+  "operator": "0xc5105A00dabd62DeeF03db53B5946eE05ac38A7d",
+  "coordinator": {
+    "chainId": 5318007,
+    "address": "0xCb37504f28a94d270085807aF98791c8a94B30E1",
+    "startBlock": "9217953",
+    "mandates": "0x8E88AFd9f4F5AC9147354331e198769F5CA6D549",
+    "system": "0x8888888888888888888888888888888888888888"
+  },
+  "pool": {
+    "poolId": "0x20db3f535cc6c7727ea9424142a9d737dd9e090fa4dd4bb93069482a87a0c095",
+    "shareRegister": "0x3Ae5D145E603D8afFD5D821363Ba55bAa84A7091"
+  },
+  "merchants": [],
+  "providers": [],
+  "correctiveParticipant": {
+    "owner": "0xc5105A00dabd62DeeF03db53B5946eE05ac38A7d",
+    "participantId": "0x556b7fffbbd3c9bcedded4c8b42fdd893f6eae2dca995e289e1d00afd4cd086b"
+  },
+  "routes": [
+    {
+      "chainId": 84532,
+      "startBlock": "63445656",
+      "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      "callbackProxy": "0x476F44b11F5C942c58f4c8E3d0300E5710743585",
+      "decimals": 6,
+      "router": "0x50ADE3695004E44259976cFeb55bcC25169bA36c",
+      "poolVault": "0x491F542be02413fEB6f7aa5DE9B14AAe71bBfbEb",
+      "correctiveVault": "0xbe7C5Ba00538c1788C2bF39005666213F4E248d5",
+      "merchantVaults": []
+    },
+    {
+      "chainId": 1301,
+      "startBlock": "68758630",
+      "token": "0x31d0220469e10c4E71834a79b1f276d740d3768F",
+      "callbackProxy": "0x775c9B990ADe401060B78D0e98684eEf8d2466C1",
+      "decimals": 6,
+      "router": "0x50ADE3695004E44259976cFeb55bcC25169bA36c",
+      "poolVault": "0x491F542be02413fEB6f7aa5DE9B14AAe71bBfbEb",
+      "correctiveVault": "0xbe7C5Ba00538c1788C2bF39005666213F4E248d5",
+      "merchantVaults": []
+    }
+  ]
+}

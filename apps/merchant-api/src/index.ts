@@ -179,7 +179,7 @@ export function createMerchantApp(options: MerchantAppOptions) {
       }
     }
     const key = payload ? responseKey(payload, scope.cacheScope) : null;
-    const cached = key ? store.get(key) : null;
+    const cached = key ? await store.get(key) : null;
     if (cached) {
       if (cached.settled) {
         if (cached.receipt)
@@ -200,7 +200,7 @@ export function createMerchantApp(options: MerchantAppOptions) {
           ? await facilitator.settle(cached.payload, cached.requirements)
           : null);
       if (result?.success) {
-        store.settled(key!, result);
+        await store.settled(key!, result);
         res.set('PAYMENT-RESPONSE', encodePaymentResponseHeader(result));
         res.type('json').send(cached.body);
         return;
@@ -232,7 +232,7 @@ export function createMerchantApp(options: MerchantAppOptions) {
         };
     });
     server.onAfterSettle(async ({ result }) => {
-      if (key) store.settled(key, result);
+      if (key) await store.settled(key, result);
     });
     res.locals.reportStage = 'initialize facilitator';
     await server.initialize();
@@ -262,7 +262,12 @@ export function createMerchantApp(options: MerchantAppOptions) {
         (r) => r.network === payload.accepted.network,
       );
       if (requirements)
-        store.prepare(key, body, payload, requirements as PaymentRequirements);
+        await store.prepare(
+          key,
+          body,
+          payload,
+          requirements as PaymentRequirements,
+        );
     }
     res.locals.reportStage = 'verify and settle';
     await middleware(req, res, () => {

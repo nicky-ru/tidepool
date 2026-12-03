@@ -4,14 +4,14 @@ import {
   type PooledDeployment,
 } from '@reactive402/shared/pooled';
 import { createMerchantApp, FacilitatorGateway } from './index.js';
-import type { ResourceStore, SqliteResourceStore } from './store.js';
+import type { MerchantReceiptStore } from './store.js';
 
 export function pooledMerchantApp(options: {
   acceptance: PooledAcceptance;
   deployment: PooledDeployment;
   keys: ReadonlyMap<`0x${string}`, string>;
   dynamicKey?: string | undefined;
-  store: ResourceStore & Pick<SqliteResourceStore, 'paidReceipts'>;
+  store: MerchantReceiptStore;
   facilitatorUrl: string;
 }) {
   const { acceptance, deployment, keys, dynamicKey, store, facilitatorUrl } =
@@ -65,7 +65,7 @@ export function pooledMerchantApp(options: {
   const receipts = '/merchants/:merchantId/receipts';
   app.get<{ merchantId: string; chainId?: string; hash?: string }>(
     [receipts, receipts + '/:chainId/:hash'],
-    (req, res) => {
+    async (req, res) => {
       const merchantId = req.params.merchantId.toLowerCase() as `0x${string}`;
       if (
         !/^0x[0-9a-f]{64}$/.test(merchantId) ||
@@ -88,7 +88,7 @@ export function pooledMerchantApp(options: {
         res.json({
           deploymentId: deployment.deploymentId,
           merchantId,
-          receipts: store.paidReceipts(
+          receipts: await store.paidReceipts(
             deployment.deploymentId,
             merchantId,
             chainId && hash ? { chainId: Number(chainId), hash } : undefined,

@@ -18,6 +18,7 @@ import {
 import { baseSepolia, reactiveTestnet, unichainSepolia } from 'viem/chains';
 import { PURCHASE_AMOUNT } from '../protocol.js';
 import { pooledAbis } from './abis.js';
+import rawTestnetDeployment from './pooled-testnet-002.json' with { type: 'json' };
 
 export interface PooledMerchant {
   merchantId: Hex;
@@ -205,7 +206,7 @@ export class PooledAcceptance {
       key: string,
       revision: string,
       message: string,
-    ) => void,
+    ) => void | Promise<void>,
   ) {}
 
   async configuration(merchantId: Hex, record?: SignedMerchantEndpoint) {
@@ -283,7 +284,7 @@ export class PooledAcceptance {
   async published(merchantId: Hex) {
     const { merchant, document } = await this.configuration(merchantId);
     const { deploymentId } = this.deployment;
-    this.recordRevision(
+    await this.recordRevision(
       [deploymentId, merchant.merchantId, document.endpointId].join(':'),
       document.revision,
       merchantEndpointMessage(document),
@@ -493,6 +494,10 @@ export function parsePooledDeployment(json: string): PooledDeployment {
     getAddress(addr);
   return d;
 }
+
+export const pooledTestnetDeployment: PooledDeployment = parsePooledDeployment(
+  JSON.stringify(rawTestnetDeployment),
+);
 
 export function acceptanceRevisionJournal(
   db: import('node:sqlite').DatabaseSync,
