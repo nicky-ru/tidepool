@@ -1,10 +1,10 @@
 # Reactive402 builder instructions
 
-Read `docs/START-HERE.md` before changing files.
+Read `README.md`, `docs/ARCHITECTURE.md`, `docs/RUNBOOK.md`, and `docs/STATUS.md` before changing files.
 
 ## Mission and scope
 
-Build the agreed v0.1: three-chain x402 USDC acceptance and a Sweep-only rebalancer coordinated by Reactive Omni on Lasna. The authoritative product decisions are in `docs/PLAN.md` and `docs/DECISIONS.md`. Refill, mainnet deployment, and the Canvas particle interface are deferred.
+Build and maintain Tidepool (v0.2): cross-chain x402 USDC acceptance and pooled treasury Sweep rebalancing coordinated by Reactive Network on Lasna across Base Sepolia and Unichain Sepolia. Refill, mainnet deployment, and the Canvas particle interface are deferred.
 
 ## Working method
 
@@ -30,7 +30,7 @@ Build the agreed v0.1: three-chain x402 USDC acceptance and a Sweep-only rebalan
 
 ## Toolchain and verification
 
-Follow `docs/sessions/01-bootstrap.md`. Pin compatible versions after checking current official documentation. Do not copy version numbers from reference code without validating them. Use one package manager and one committed lockfile.
+Follow `docs/RUNBOOK.md`. Pin compatible versions after checking current official documentation. Do not copy version numbers from reference code without validating them. Use one package manager and one committed lockfile.
 
 Tests must exercise behavior and failure paths. No empty-suite success, fabricated evidence, skipped critical cases, or tests that merely duplicate implementation logic. Local results and hosted CI results must be labeled separately. Testnet proof is a later local milestone.
 

@@ -1,21 +1,65 @@
 # Tidepool
 
-Tidepool lets merchants accept x402 USDC payments into a vault and set a policy for paying out on another chain. Liquidity providers supply the Base Sepolia and Unichain Sepolia pool. Reactive Network coordinates settlement on Lasna.
+Tidepool is a non-custodial, cross-chain USDC treasury and x402 payment acceptance protocol coordinated by **Reactive Network (Lasna)** across **Base Sepolia** and **Unichain Sepolia**.
 
-For autonomous wallets, start with [agent treasury setup](docs/v0.2/agent-setup.md).
+Autonomous AI agents and merchants collect x402 USDC micropayments into their own on-chain vaults and publish Sweep mandates on Reactive Lasna. Independent liquidity providers (LPs) supply pooled USDC inventory on both payment chains so agents and merchants receive spendable payouts on their target chain in seconds without holding cross-chain gas or managing bridges.
 
-For the browser app, start with the [frontend engineer handoff](docs/v0.2/frontend-handoff.md), [step-by-step testnet walkthrough](docs/v0.2/testnet-walkthrough.md), [live evidence](docs/evidence/README.md), or [public release checks](docs/v0.2/public-release.md). Existing package names, contract identifiers and signed protocol domains use Reactive402.
+```mermaid
+flowchart LR
+  Agent["AI Agent / Buyer"] -->|"x402 EIP-3009 USDC"| Fac["Gasless x402 Facilitator"]
+  Fac -->|"Canonical USDC transfer"| Vault["Source Merchant Vault (Base Sepolia)"]
+  Vault -->|"Sweep debit on COMMIT"| PoolSrc["PoolVault (Base Sepolia)"]
+  RouterSrc["PooledRouter (Base)"] <-->|"Reactive events & callbacks"| Coord["PooledCoordinator & TreasuryMandates (Reactive Lasna)"]
+  Coord <-->|"Epoch pricing & shares"| ShareReg["PoolShareRegister (Reactive Lasna)"]
+  Coord <-->|"Reactive callbacks"| RouterDst["PooledRouter (Unichain)"]
+  PoolDst["PoolVault (Unichain Sepolia)"] -->|"Net USDC payout"| Wallet["Agent / Merchant Wallet (Unichain Sepolia)"]
+  LP["Liquidity Providers"] -->|"Supply & withdraw USDC"| PoolSrc
+  LP -->|"Supply & withdraw USDC"| PoolDst
+```
 
-## Development
+## Key capabilities
 
-Install Node from `.node-version`, then `npm install --global pnpm@11.25.0`.
-On this cloud host first export `XDG_DATA_HOME=/workspace/.local/share XDG_CACHE_HOME=/workspace/.cache PLAYWRIGHT_BROWSERS_PATH=/workspace/.cache/ms-playwright` to use writable caches.
-Run `bash scripts/setup-cloud.sh` (idempotent frozen install, browser download, ABI generation). On a fresh Linux image install Playwright OS libraries with `pnpm exec playwright install --with-deps chromium`; this host already has them.
+- **Autonomous Agent Onboarding (`x402` + OpenAPI):** Agents discover deployment metadata at `/api/v02/agent` and `/api/v02/agent/openapi.json`, pay a gasless 0.01 USDC setup fee via x402 (`402 Payment Required` → `PAYMENT-SIGNATURE`), deploy their own source vault, publish a Sweep mandate on Lasna, and resume deterministically from a local SQLite journal.
+- **Non-Custodial Merchant Vaults:** Each merchant/agent identity gets a deterministic `Vault` per payment chain via `PooledRouter.createMerchantVault()`. Unreserved USDC is always withdrawable by its owner.
+- **Pooled Liquidity & LP Shares:** Shared `PoolVault` contracts on Base Sepolia and Unichain Sepolia fund instant destination payouts. `PoolShareRegister` on Reactive Lasna prices two-chain NAV across epochs and accrues LP fees.
+- **Web App (`apps/web`):** Wallet-backed UI for Treasury (`/treasury`), Pools (`/pools`), LP positions & fees (`/liquidity`), and Operator recovery (`/operator/v02`).
 
-`pnpm verify` runs read-only formatting, ESLint/Solhint, strict types, Vitest and Hardhat Solidity/fuzz/viem tests, production builds, Knip, duplication reporting and headless Playwright. All commands fail on errors. `pnpm format` explicitly reformats. `pnpm generate` compiles and regenerates shared ABI exports; never edit generated ABIs. `pnpm --filter @reactive402/web dev --host 127.0.0.1` starts Vite; readiness is its HTTP response. Playwright starts and stops its own local server.
+## Quick start
 
-## Packages and ownership
+Requires Node `24.22.1` (see `.node-version`) and `pnpm@11.25.0`.
 
-The lead owns root configuration/lockfile, `packages/shared`, shared testkit interfaces and ABI generation. `packages/contracts` holds Hardhat; later workers own disjoint router/vault and coordinator files. `apps/merchant-api` and `apps/facilitator` are service boundaries; `apps/web` is React. `packages/config-ts` is strict TS configuration. ESLint is one flat root configuration rather than an unnecessary wrapper package. Session 3–6 ownership is assigned after Sessions 1–2 pass.
+```sh
+pnpm install --frozen-lockfile
+pnpm verify        # Formatting, ESLint/Solhint, typecheck, Vitest, Hardhat, builds, Knip, jscpd, Playwright
+pnpm test:agent    # End-to-end 3-chain autonomous agent setup, x402 payment, LP credit & Sweep
+```
 
-No secrets or public RPC are needed for default checks. Never put signing keys in browser environment variables. No remote, public deployment, live transaction or hosted CI execution is implied by local results. See [toolchain provenance](docs/toolchain.md) and [workflow](docs/WORKFLOW.md).
+To run the full 3-chain local stack with the browser UI or reproduce the public testnet run, see [the runbook](docs/RUNBOOK.md).
+
+## Live testnet proof (`pooled-testnet-002`)
+
+Verified on **Base Sepolia (`84532`)**, **Unichain Sepolia (`1301`)**, and **Reactive Lasna (`5318007`)** on November 25, 2026:
+
+- **End-to-end Sweep latency:** **5 seconds** from intent open (`15:16:37 UTC`) to spendable Unichain payout and Lasna finalization (`15:16:42 UTC`).
+- **Explorer receipts & measured gas ledger:** See [docs/STATUS.md](docs/STATUS.md) and [docs/evidence/pooled-testnet-002-costs.md](docs/evidence/pooled-testnet-002-costs.md).
+
+## Repository layout
+
+| Workspace            | Purpose                                                                                                                                  |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/contracts` | Solidity (`PooledRouter`, `PoolVault`, `PooledCoordinator`, `TreasuryMandates`, `PoolShareRegister`), Hardhat tests & Ignition deployers |
+| `packages/shared`    | Integer atomic USDC helpers, EIP-712 signing domains, generated ABIs, shared v0.2 read models                                            |
+| `packages/testkit`   | Deterministic settlement fixtures and reference state machines                                                                           |
+| `apps/facilitator`   | Sponsored x402 verification & EIP-3009 settlement service                                                                                |
+| `apps/merchant-api`  | x402 gateway, autonomous agent setup API (`/api/v02/agent`), treasury worker & CLI client (`agent:setup`)                                |
+| `apps/web`           | React + Vite UI (`/treasury`, `/pools`, `/liquidity`, `/operator/v02`)                                                                   |
+| `e2e`                | Headless Chromium Playwright journeys                                                                                                    |
+
+> **Note:** Workspace package names (`@reactive402/*`) and signed EIP-712 protocol domains retain the `Reactive402` identifier to preserve deployed contract and signature compatibility.
+
+## Documentation
+
+- [Architecture & Diagrams](docs/ARCHITECTURE.md) — System topology, ERD, agent/Sweep sequence, and LP epoch flow
+- [Runbook](docs/RUNBOOK.md) — Local 3-chain setup, autonomous agent CLI, and public testnet instructions
+- [Status & Live Evidence](docs/STATUS.md) — Current build status and canonical `pooled-testnet-002` explorer receipts
+- [Measured Testnet Costs](docs/evidence/pooled-testnet-002-costs.md) — Itemized 85-transaction gas and fee report ([CSV](docs/evidence/pooled-testnet-002-fees.csv))
