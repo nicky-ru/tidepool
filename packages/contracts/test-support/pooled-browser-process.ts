@@ -38,23 +38,25 @@ export async function withPooledBrowser<T>(
     const urls = new Map<number, string>();
     const portOffset = 10_000 + extraPortOffset;
     const servicePort = (port: number) => String(port + extraPortOffset);
-    for (const { name, port, chainId } of profile.networks) {
-      const fixturePort = port + portOffset;
-      urls.set(chainId, `http://127.0.0.1:${fixturePort}`);
-      const node = processFor([
-        ...contracts,
-        'exec',
-        'hardhat',
-        '--network',
-        name,
-        'node',
-        '--hostname',
-        '127.0.0.1',
-        '--port',
-        String(fixturePort),
-      ]);
-      await waitFor(() => node.output().includes('Started HTTP'), [node]);
-    }
+    await Promise.all(
+      profile.networks.map(async ({ name, port, chainId }) => {
+        const fixturePort = port + portOffset;
+        urls.set(chainId, `http://127.0.0.1:${fixturePort}`);
+        const node = processFor([
+          ...contracts,
+          'exec',
+          'hardhat',
+          '--network',
+          name,
+          'node',
+          '--hostname',
+          '127.0.0.1',
+          '--port',
+          String(fixturePort),
+        ]);
+        await waitFor(() => node.output().includes('Started HTTP'), [node]);
+      }),
+    );
     const rpcEnv = {
       POOLED_BROWSER_RPC_PORT_OFFSET: String(portOffset),
       RPC_URLS_JSON: JSON.stringify(Object.fromEntries(urls)),

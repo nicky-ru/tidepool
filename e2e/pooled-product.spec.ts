@@ -434,7 +434,7 @@ async function newMerchantJourney(
         2,
       ),
     });
-  });
+  }, info.parallelIndex * 100);
 }
 
 async function capture(page: Page, info: TestInfo, surface: string) {
@@ -979,5 +979,5 @@ test('pooled product journeys use wallet transactions and restored protocol stat
         2,
       ),
     });
-  });
+  }, info.parallelIndex * 100);
 });
