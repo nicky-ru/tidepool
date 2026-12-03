@@ -499,11 +499,14 @@ export function useRead<T>(
   key: string | undefined,
   load: () => Promise<T>,
   interval = 3000,
+  done?: (value: T) => boolean,
 ) {
   const loader = useRef(load);
+  const isDone = useRef(done);
   useEffect(() => {
     loader.current = load;
-  }, [load]);
+    isDone.current = done;
+  }, [load, done]);
   const [result, setResult] = useState<Load<T>>();
   const refreshRef = useRef<() => void>(() => undefined);
   const refresh = useCallback(() => refreshRef.current(), []);
@@ -512,14 +515,21 @@ export function useRead<T>(
     let disposed = false;
     let timer: number | undefined;
     let loading = false;
+    let queued = false;
     const request = () => {
-      if (loading) return;
+      if (loading) {
+        queued = true;
+        return;
+      }
       loading = true;
+      queued = false;
       window.clearTimeout(timer);
+      let finished = false;
       void loader
         .current()
         .then(
           (value) => {
+            finished = Boolean(isDone.current?.(value));
             if (!disposed) setResult({ key, value });
           },
           (error: unknown) => {
@@ -535,7 +545,9 @@ export function useRead<T>(
         )
         .finally(() => {
           loading = false;
-          if (!disposed && interval)
+          if (disposed) return;
+          if (queued && !finished) request();
+          else if (interval && !finished)
             timer = window.setTimeout(request, interval);
         });
     };
@@ -636,6 +648,7 @@ export function useAction(
       }
     },
     1500,
+    (status) => status === 'success' || status === 'reverted',
   );
   const refreshAfterReceipt = useEffectEvent(refresh);
   useEffect(() => {
