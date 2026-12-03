@@ -28,5 +28,5 @@ Confirmed on November 25, 2026 across 85 mined transactions ([itemized fee repor
 - [x] Deterministic CI gates (`pnpm verify`: format, lint, typecheck, Vitest, Hardhat, builds, Knip, jscpd, Playwright) and `pnpm test:agent`
 - [x] Gitleaks secret scan passed on repository history (flagging only public testnet USDC contract addresses)
 - [ ] Add `LICENSE` file before inviting external reuse
-- [ ] Move internal financial/commercial models (`docs/financial-model.md`, `docs/v0.2/economics-comparison.md`, `docs/v0.2/open-questions.md`, `scripts/pooled-economics.mjs`, `scripts/pooled-release-comparison.mjs`) to Google Drive and remove from repo
+- [x] Internal financial and commercial models moved out of the public repository
 - [ ] Re-run `gitleaks git --redact --log-opts=--all .` and confirm `git ls-files -- reports .vercel` is empty before making repository public
