@@ -727,20 +727,6 @@ export function useAction(
       ...(call.value !== undefined && { value: call.value }),
     };
     const gas = await rpc.estimateGas(transaction);
-    const fees =
-      chain === reactiveTestnet.id
-        ? await Promise.all([
-            rpc.getBlock(),
-            rpc.estimateMaxPriorityFeePerGas().catch(() => 1n),
-          ]).then(([block, tip]) => {
-            const maxPriorityFeePerGas = tip > 0n ? tip : 1n;
-            return {
-              maxPriorityFeePerGas,
-              maxFeePerGas:
-                (block.baseFeePerGas ?? 0n) * 2n + maxPriorityFeePerGas,
-            };
-          })
-        : {};
     if (!mounted.current) throw new Error('Transaction review cancelled.');
     const confirmed = await new Promise<boolean>((resolve) => {
       reviewDecision.current = resolve;
@@ -750,7 +736,7 @@ export function useAction(
     await validate?.();
     if (!mounted.current) throw new Error('Transaction review cancelled.');
     const activeWallet = await wallet.signer(chain, signer);
-    return activeWallet.sendTransaction({ ...transaction, ...fees, gas });
+    return activeWallet.sendTransaction({ ...transaction, gas });
   }
 
   return {
