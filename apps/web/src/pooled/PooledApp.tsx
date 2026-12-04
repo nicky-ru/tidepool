@@ -17,11 +17,11 @@ import { Operator } from './Operator.js';
 import { Liquidity, PoolDetail, Pools } from './PoolPages.js';
 import { SweepFlowPage } from './SweepFlowGraph.js';
 import { Treasury } from './Treasury.js';
+import { readTreasuryView } from './treasury-rpc.js';
 import {
   api,
   chainName,
   fresh,
-  get,
   short,
   useRead,
   useWallet,
@@ -58,7 +58,7 @@ export default function PooledApp() {
   const treasury = useRead(
     needsTreasury ? deployment?.deploymentId : undefined,
     async () => {
-      const view = await get<PooledTreasuryView>('/treasury');
+      const view = await readTreasuryView(deployment!);
       if (
         view.deploymentId !== deployment?.deploymentId ||
         view.poolId !== deployment.pool.poolId ||

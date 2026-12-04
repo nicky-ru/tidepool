@@ -57,6 +57,7 @@ import {
   type PolicyTerms,
   type PolicyRouteDraft,
 } from './treasury-data.js';
+import { readTreasuryView } from './treasury-rpc.js';
 import {
   ChainTag,
   Chip,
@@ -888,7 +889,7 @@ function Policy({
   }
   async function live() {
     const [freshView, binding] = await Promise.all([
-      get<NonNullable<PoolContext['view']>>('/treasury').catch(() => undefined),
+      readTreasuryView(d).catch(() => undefined),
       requireMerchant(d, merchant, account),
     ]);
     if (freshView && freshView.deploymentId !== d.deploymentId)

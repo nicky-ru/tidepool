@@ -8,7 +8,7 @@
     "build": "tsc --outDir dist && esbuild src/serverless.ts --bundle --platform=node --target=node24 --format=cjs --outfile=dist/vercel/index.cjs --footer:js='if(module.exports&&module.exports.default)module.exports=module.exports.default;'",
     "dev": "tsx src/local.ts",
     "buyer": "tsx src/buyer.ts",
-    "treasury:pooled-local": "tsx src/pooled-treasury-local.ts",
+    "demo:swarm": "tsx src/demo-swarm.ts",
     "agent:setup": "tsx src/agent-client.ts"
   },
   "devDependencies": {

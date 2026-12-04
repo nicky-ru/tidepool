@@ -162,7 +162,9 @@ function transaction(
 }
 
 export class AgentActions {
-  readonly status = agentJobStatus;
+  status(plan: AgentPlan) {
+    return agentJobStatus(plan, this.deployment, this.clients);
+  }
   constructor(
     readonly deployment: PooledDeployment,
     readonly clients: ReadonlyMap<number, PublicClient>,

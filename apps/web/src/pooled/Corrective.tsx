@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ArrowRight, Scale } from 'lucide-react';
 import { parseUsdc } from '@reactive402/shared';
 import {
+  pooledAbis,
   pooledMatchId,
   pooledQuoteDigest,
   treasuryIntentTypedData,
@@ -10,6 +11,7 @@ import {
   type TreasuryIntentLimits,
 } from '@reactive402/shared/pooled';
 import {
+  encodeFunctionData,
   hashTypedData,
   isAddressEqual,
   toHex,
@@ -19,7 +21,6 @@ import {
 } from 'viem';
 import {
   chainName,
-  get,
   requireFresh,
   requireRegistry,
   requireRoute,
@@ -112,54 +113,101 @@ export function Corrective({
         'This wallet has no live corrective liquidity authorization.',
       );
     const destination = d.routes.find((r) => r.chainId !== route.chainId)!;
-    const { quote } = await get<{ quote: PooledQuoteView }>(
-      '/treasury/corrective/quote',
-      'POST',
-      input,
-    ).catch((error: unknown) => {
-      throw new Error(
-        blockedReason(
-          error instanceof Error ? error.message : 'quote_unavailable',
-        ),
-      );
-    });
-    const { terms, limits } = decodeQuote(quote);
+    const gross = BigInt(input.amount);
+    const minNet = BigInt(input.minimumNet);
+    const maxFee = BigInt(input.maximumFee);
     const now = BigInt(
       Math.max(Math.floor(Date.now() / 1000), Number(time.timestamp)),
     );
-    if (
-      terms.authorizationKind !== 2 ||
-      terms.merchantId !== zeroHash ||
-      terms.policyRevision !== 0n ||
-      terms.deploymentId !== d.deploymentId ||
-      terms.poolId !== d.pool.poolId ||
-      terms.coordinatorChainId !== BigInt(d.coordinator.chainId) ||
-      !isAddressEqual(terms.coordinator, d.coordinator.address) ||
-      terms.participantId !== participant.participantId ||
-      terms.intentNonce !== BigInt(input.nonce) ||
-      terms.sourceChainId !== BigInt(route.chainId) ||
-      !isAddressEqual(terms.sourceVault, route.correctiveVault) ||
-      !isAddressEqual(terms.sourceRouter, route.router) ||
-      !isAddressEqual(terms.sourceToken, route.token) ||
-      !isAddressEqual(terms.sourcePoolVault, route.poolVault) ||
-      terms.destinationChainId !== BigInt(destination.chainId) ||
-      !isAddressEqual(terms.destinationRouter, destination.router) ||
-      !isAddressEqual(terms.destinationPoolVault, destination.poolVault) ||
-      !isAddressEqual(terms.destinationToken, destination.token) ||
-      !isAddressEqual(terms.destinationRecipient, account) ||
-      !isAddressEqual(terms.operatorRecipient, d.operator) ||
-      terms.grossDebit !== BigInt(input.amount) ||
-      limits.grossDebitCap !== BigInt(input.amount) ||
-      limits.minimumNetPayout !== BigInt(input.minimumNet) ||
-      limits.maximumTotalFee !== BigInt(input.maximumFee) ||
-      quote.digest !== pooledQuoteDigest(terms) ||
-      terms.quoteExpiresAt <= now ||
-      terms.authorizationDigest !==
-        hashTypedData(treasuryIntentTypedData(terms, limits))
-    )
-      throw new Error(
-        'Quote binding or expiry changed. Request a fresh review.',
-      );
+    const qi = view!.quoteInputs;
+    const srcSig = view!.signals.find((s) => s.chainId === route.chainId);
+    const dstSig = view!.signals.find((s) => s.chainId === destination.chainId);
+    const pressure = (dir?: string | null) =>
+      dir === 'scarce' ? 1n : dir === 'excess' ? -1n : 0n;
+    const rawBps =
+      BigInt(qi.automationBps) +
+      BigInt(qi.basePoolBps) +
+      (pressure(dstSig?.direction) - pressure(srcSig?.direction)) *
+        BigInt(qi.scarcityBps);
+    const totalBps =
+      rawBps < BigInt(qi.minimumTotalBps)
+        ? BigInt(qi.minimumTotalBps)
+        : rawBps > BigInt(qi.maximumTotalBps)
+          ? BigInt(qi.maximumTotalBps)
+          : rawBps;
+    const totalFee = (gross * totalBps + 9_999n) / 10_000n;
+    const operatorFee = (gross * BigInt(qi.automationBps) + 9_999n) / 10_000n;
+    const poolFee = totalFee - operatorFee;
+    const netCredit = gross - totalFee;
+    if (netCredit < minNet || totalFee > maxFee)
+      throw new Error(blockedReason('quote_exceeds_limits'));
+    const quoteExpiresAt = now + BigInt(qi.quoteSeconds);
+    const prepareDeadline = now + BigInt(qi.prepareSeconds);
+    const limits: TreasuryIntentLimits = {
+      grossDebitCap: gross,
+      minimumNetPayout: minNet,
+      maximumTotalFee: maxFee,
+      expiresAt: prepareDeadline,
+    };
+    const baseTerms: PooledMatchTerms = {
+      deploymentId: d.deploymentId,
+      coordinatorChainId: BigInt(d.coordinator.chainId),
+      coordinator: d.coordinator.address,
+      poolId: d.pool.poolId,
+      merchantId: zeroHash,
+      participantId: participant.participantId,
+      authorizationKind: 2,
+      authorizationDigest: zeroHash,
+      intentNonce: BigInt(input.nonce),
+      policyRevision: 0n,
+      sourceChainId: BigInt(route.chainId),
+      sourceRouter: route.router,
+      sourceToken: route.token,
+      sourceVault: route.correctiveVault,
+      sourcePoolVault: route.poolVault,
+      sourceOperatingFloor: 0n,
+      destinationChainId: BigInt(destination.chainId),
+      destinationRouter: destination.router,
+      destinationToken: destination.token,
+      destinationPoolVault: destination.poolVault,
+      destinationRecipient: account,
+      operatorRecipient: d.operator,
+      grossDebit: gross,
+      netCredit,
+      operatorFee,
+      poolFee,
+      quoteExpiresAt,
+      prepareDeadline,
+    };
+    const authorizationDigest = hashTypedData(
+      treasuryIntentTypedData(baseTerms, limits),
+    );
+    const terms: PooledMatchTerms = { ...baseTerms, authorizationDigest };
+    const quote: PooledQuoteView = {
+      terms: {
+        ...terms,
+        coordinatorChainId: terms.coordinatorChainId.toString(),
+        intentNonce: terms.intentNonce.toString(),
+        policyRevision: terms.policyRevision.toString(),
+        sourceChainId: terms.sourceChainId.toString(),
+        sourceOperatingFloor: terms.sourceOperatingFloor.toString(),
+        destinationChainId: terms.destinationChainId.toString(),
+        grossDebit: terms.grossDebit.toString(),
+        netCredit: terms.netCredit.toString(),
+        operatorFee: terms.operatorFee.toString(),
+        poolFee: terms.poolFee.toString(),
+        quoteExpiresAt: terms.quoteExpiresAt.toString(),
+        prepareDeadline: terms.prepareDeadline.toString(),
+      },
+      limits: {
+        grossDebitCap: limits.grossDebitCap.toString(),
+        minimumNetPayout: limits.minimumNetPayout.toString(),
+        maximumTotalFee: limits.maximumTotalFee.toString(),
+        expiresAt: limits.expiresAt.toString(),
+      },
+      digest: pooledQuoteDigest(terms),
+      totalBps: totalBps.toString(),
+    };
     return quote;
   };
 
@@ -208,27 +256,21 @@ export function Corrective({
         await wallet.signer(chain, account);
         if (!(await verifyTypedData({ ...typed, address: account, signature })))
           throw new Error('Signature does not match the reviewed account.');
-        let response;
-        try {
-          response = await get<{ transaction: Hex; matchId: Hex }>(
-            '/treasury/corrective/submit',
-            'POST',
-            { digest: terms.authorizationDigest, signature },
-          );
-        } catch (error) {
-          setReview(undefined);
-          throw new Error(
-            blockedReason(
-              error instanceof Error ? error.message : 'quote_unavailable',
-            ),
-            { cause: error },
-          );
-        }
-        if (response.matchId !== pooledMatchId(terms))
-          throw new Error('Returned intent does not match the reviewed quote.');
-        setSubmitted(response.matchId);
+        const coordSigner = await wallet.signer(d.coordinator.chainId, account);
+        const hash = await coordSigner.sendTransaction({
+          account,
+          to: d.coordinator.address,
+          data: encodeFunctionData({
+            abi: pooledAbis.PooledCoordinator,
+            functionName: 'openIntent',
+            args: [terms, limits, signature],
+          }),
+          chain: null,
+        });
+        const matchId = pooledMatchId(terms);
+        setSubmitted(matchId);
         setReview(undefined);
-        return response.transaction;
+        return hash;
       },
     );
   }

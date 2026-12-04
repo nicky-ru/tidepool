@@ -163,27 +163,6 @@ function buildHostedApp(): Express {
   mountAgentDiscovery(agentDiscovery, deployment, clients);
   v02.use(agentDiscovery);
 
-  v02.get('/treasury', async (_req, res) => {
-    const treasuryUrl = process.env.POOLED_TREASURY_URL;
-    if (!treasuryUrl) {
-      res.status(503).json({ error: 'treasury_worker_not_configured' });
-      return;
-    }
-    try {
-      const upstream = new URL('/treasury', treasuryUrl);
-      const response = await fetch(upstream, {
-        redirect: 'error',
-        signal: AbortSignal.timeout(9_000),
-      });
-      res
-        .status(response.status)
-        .type('application/json')
-        .send(await response.text());
-    } catch {
-      res.status(503).json({ error: 'treasury_unavailable' });
-    }
-  });
-
   if (dbUrl) {
     const store = new PostgresMerchantStore(dbUrl);
     const acceptance = new PooledAcceptance(

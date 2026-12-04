@@ -73,8 +73,6 @@ export async function withPooledBrowser<T>(
       ...rpcEnv,
       POOLED_MERCHANT_URL: 'http://127.0.0.1:' + servicePort(18301),
       FACILITATOR_URL: 'http://127.0.0.1:' + servicePort(18302),
-      POOLED_TREASURY_URL: 'http://127.0.0.1:' + servicePort(18303),
-      POOLED_TREASURY_PORT: servicePort(18303),
     };
     await processFor([...contracts, 'setup:pooled-services'], env).success();
     function serviceArgs(pkg: string, role: string, source: string) {
@@ -99,10 +97,6 @@ export async function withPooledBrowser<T>(
         ...env,
         PORT: servicePort(18301),
       }),
-      processFor(
-        serviceArgs('merchant-api', 'treasury', 'pooled-treasury-local'),
-        env,
-      ),
     ];
     const web = processFor(
       [
@@ -118,17 +112,9 @@ export async function withPooledBrowser<T>(
     );
     const appUrl = () => /http:\/\/127\.0\.0\.1:\d+\//.exec(web.output())?.[0];
     await waitFor(appUrl, [web]);
-    const treasury = async () => {
-      const response = await fetch(env.POOLED_TREASURY_URL + '/treasury');
-      if (!response.ok) throw new Error('Treasury is synchronizing');
-      return (await response.json()) as PooledTreasuryView;
-    };
     await waitFor(async () => {
-      const view = await treasury();
-      return (
-        view.deploymentId === deployment.deploymentId &&
-        view.inventory.length === 2
-      );
+      const response = await fetch(env.POOLED_MERCHANT_URL + '/api/v02/agent');
+      return response.ok;
     }, services);
 
     function chainAt(chainId: number) {
@@ -338,7 +324,6 @@ export async function withPooledBrowser<T>(
       appUrl: appUrl()!,
       deployment,
       urls,
-      treasury,
       advanceEpoch,
       blockDestinationTransfers,
       setDestinationCallbackDebt,

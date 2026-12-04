@@ -172,24 +172,20 @@ await withPooledBrowser(async (f) => {
     await f.addBaseReceipts(vault, 10000n);
     const until = Date.now() + 90_000;
     while (Date.now() < until) {
-      const intent = (await f.treasury()).intents.find(
-        (i) =>
-          i.terms.merchantId === id && i.allocated && i.status === 'COMPLETED',
-      );
-      if (intent) {
-        const res = await fetch(statusUrl, {
-          headers: { Authorization: 'Bearer ' + job.accessToken },
-        });
-        assert.equal(res.status, 200);
+      const res = await fetch(statusUrl, {
+        headers: { Authorization: 'Bearer ' + job.accessToken },
+      });
+      if (res.status === 200) {
         const { status } = await res.json();
         if (
-          status.sweep.matchId === intent.matchId &&
+          status.sweep.state === 'finalized' &&
+          status.sweep.allocated &&
           status.sweep.sourceDebit &&
           status.sweep.destinationPayment &&
           status.sweep.allocation &&
           BigInt(status.liquidity.creditedShares ?? 0) > 0n
         ) {
-          console.log('Local agent Sweep finalized', intent.matchId);
+          console.log('Local agent Sweep finalized', status.sweep.matchId);
           return;
         }
       }

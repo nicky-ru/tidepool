@@ -203,15 +203,6 @@ async function localRequest(req: IncomingMessage, res: ServerResponse) {
       if (typeof payment === 'string')
         headers.set('payment-signature', payment);
     }
-  } else if (
-    (method === 'GET' && path === '/treasury') ||
-    (method === 'POST' && /^\/treasury\/corrective\/(quote|submit)$/.test(path))
-  ) {
-    upstream = new URL(
-      path,
-      loopback(process.env.POOLED_TREASURY_URL ?? 'http://127.0.0.1:3003'),
-    );
-    if (method === 'POST') body = await input(req);
   }
   if (!upstream) {
     json(res, 404, '{"error":"Unknown local pooled route"}');
