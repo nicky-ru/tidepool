@@ -443,11 +443,19 @@ function Console(context: PoolContext & { account: Address }) {
         </p>
         <div className="p02-funding-grid">
           {reserves.map((r) => (
-            <article id={`funding-${r.chainId}`} key={r.chainId}>
+            <article
+              id={`funding-${r.chainId}-${r.target}`}
+              key={`${r.chainId}-${r.target}`}
+            >
               <header>
                 <ChainTag id={r.chainId} />
                 <Chip tone={funding.includes(r) ? 'warn' : 'ready'}>
-                  {r.chainId === coordId ? 'Coordinator' : 'Callback provider'}
+                  {d.coordinator.automator &&
+                  isAddressEqual(r.target, d.coordinator.automator)
+                    ? 'Automator'
+                    : r.chainId === coordId
+                      ? 'Coordinator'
+                      : 'Callback provider'}
                 </Chip>
               </header>
               <dl className="p02-summary">
@@ -538,29 +546,33 @@ function Console(context: PoolContext & { account: Address }) {
             </div>
           </div>
         )}
-        <div className="p02-funding-grid">
-          {view?.sponsorFunding.map((r) => (
-            <article key={r.chainId}>
-              <header>
-                <ChainTag id={r.chainId} />
-                <Chip>Facilitator sponsor</Chip>
-              </header>
-              <dl className="p02-summary">
-                <div>
-                  <dt>Sponsor contract/account</dt>
-                  <dd>
-                    {r.address ? <Reference value={r.address} /> : 'Unknown'}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Native balance</dt>
-                  <dd>{eth(r.nativeBalance)}</dd>
-                </div>
-              </dl>
-              <Observation value={r.observation} />
-            </article>
-          ))}
-        </div>
+        {view && view.sponsorFunding.some((r) => r.address) && (
+          <div className="p02-funding-grid">
+            {view.sponsorFunding
+              .filter((r) => r.address)
+              .map((r) => (
+                <article key={r.chainId}>
+                  <header>
+                    <ChainTag id={r.chainId} />
+                    <Chip>Facilitator sponsor</Chip>
+                  </header>
+                  <dl className="p02-summary">
+                    <div>
+                      <dt>Sponsor contract/account</dt>
+                      <dd>
+                        <Reference value={r.address!} />
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Native balance</dt>
+                      <dd>{eth(r.nativeBalance)}</dd>
+                    </div>
+                  </dl>
+                  <Observation value={r.observation} />
+                </article>
+              ))}
+          </div>
+        )}
         {!view && <Empty>Native balances unavailable.</Empty>}
       </Panel>
       <Panel title="Pool controls" icon={<Layers3 size={21} />}>
