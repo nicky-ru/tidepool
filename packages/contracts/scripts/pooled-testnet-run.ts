@@ -34,6 +34,16 @@ const operatorSteps = [
   'bind-unichain-corrective-vault',
 ] as const;
 
+const automatorSteps = [
+  'automator',
+  'set-automator',
+  'fund-automator-reserve',
+  'automator-subscribe-base',
+  'automator-subscribe-unichain',
+  'automator-floor-base',
+  'automator-floor-unichain',
+] as const;
+
 async function ask(prompt: string) {
   const ui = createInterface({ input: process.stdin, output: process.stdout });
   try {
@@ -51,13 +61,19 @@ export async function runPooledOperatorSetup(
   hre: HardhatRuntimeEnvironment,
   { release, operator }: { release: string; operator: Address },
 ) {
-  if (release !== 'pooled-testnet-002')
-    throw new Error('Use --release pooled-testnet-002 for operator-setup');
+  if (release !== 'pooled-testnet-002' && release !== 'pooled-testnet-003')
+    throw new Error(
+      'Use --release pooled-testnet-002 or pooled-testnet-003 for operator-setup',
+    );
   if (!process.stdin.isTTY || !process.stdout.isTTY)
     throw new Error('Run operator-setup in an interactive terminal');
 
-  for (const [index, step] of operatorSteps.entries()) {
-    console.log(`\n[${index + 1}/${operatorSteps.length}] ${step}`);
+  const steps =
+    release === 'pooled-testnet-003'
+      ? [...operatorSteps, ...automatorSteps]
+      : [...operatorSteps];
+  for (const [index, step] of steps.entries()) {
+    console.log(`\n[${index + 1}/${steps.length}] ${step}`);
     const receipt = await deployPooledTestnetStep(hre, {
       release,
       operator,
