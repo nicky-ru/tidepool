@@ -100,3 +100,19 @@ ALLOW_TESTNET_SERVICE=yes pnpm --filter @reactive402/facilitator dev
 pnpm --filter @reactive402/merchant-api dev
 pnpm --filter @reactive402/web dev --host 127.0.0.1
 ```
+
+### Closing & pricing share epochs via CLI (`cast`)
+
+If your browser wallet returns EIP-1193 `4200` (`UnsupportedProviderMethodError`) on Reactive Lasna in `/operator/v02`, you can close and price the `PoolShareRegister` epoch directly from the terminal:
+
+```sh
+# 1. Close epoch (seals queued LP deposits on Base & Unichain)
+cast send <SHARE_REGISTER_ADDRESS> "closeEpoch()" \
+  --rpc-url https://lasna-rpc.rnk.dev/ \
+  --private-key "$OPERATOR_PRIVATE_KEY"
+
+# 2. Wait ~15s for both Barrier callbacks, then price epoch
+cast send <SHARE_REGISTER_ADDRESS> "priceEpoch()" \
+  --rpc-url https://lasna-rpc.rnk.dev/ \
+  --private-key "$OPERATOR_PRIVATE_KEY"
+```
