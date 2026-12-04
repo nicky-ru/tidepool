@@ -715,21 +715,31 @@ export function Liquidity(context: PoolContext) {
                           currentPosition.owned,
                           currentPosition.supply,
                         )
-                      : 'Unknown'}
+                      : position.error
+                        ? 'Unknown'
+                        : 'Loading…'}
                   </strong>
                   <span>of total pool liquidity</span>
                 </div>
                 <dl className="p02-summary">
                   <div>
                     <dt>Estimated position value</dt>
-                    <dd>{usd(valuation)}</dd>
+                    <dd>
+                      {valuation !== undefined
+                        ? usd(valuation)
+                        : position.error || terms.error
+                          ? 'Unknown'
+                          : 'Loading…'}
+                    </dd>
                   </div>
                   <div>
                     <dt>Available position</dt>
                     <dd>
                       {currentPosition && unlocked !== undefined
                         ? poolPercentage(unlocked, currentPosition.supply)
-                        : 'Unknown'}
+                        : position.error
+                          ? 'Unknown'
+                          : 'Loading…'}
                     </dd>
                   </div>
                   <div>
@@ -740,7 +750,9 @@ export function Liquidity(context: PoolContext) {
                             currentPosition.locked,
                             currentPosition.supply,
                           )
-                        : 'Unknown'}
+                        : position.error
+                          ? 'Unknown'
+                          : 'Loading…'}
                     </dd>
                   </div>
                   <div>

@@ -573,7 +573,13 @@ function Console(context: PoolContext & { account: Address }) {
           <div>
             <dt>Coordinator pause</dt>
             <dd>
-              {pause.value ? (pause.value.pool ? 'Paused' : 'Open') : 'Unknown'}
+              {pause.value
+                ? pause.value.pool
+                  ? 'Paused'
+                  : 'Open'
+                : pause.error
+                  ? 'Unknown'
+                  : 'Loading…'}
             </dd>
           </div>
           {pause.value?.routes.map((r) => (
@@ -593,7 +599,9 @@ function Console(context: PoolContext & { account: Address }) {
             <dd>
               {pool.value
                 ? ['Open', 'Closing', 'Priced'][pool.value.phase]
-                : 'Unknown'}
+                : pool.error
+                  ? 'Unknown'
+                  : 'Loading…'}
             </dd>
           </div>
         </dl>
