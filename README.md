@@ -57,7 +57,7 @@ Verified on **Base Sepolia (`84532`)**, **Unichain Sepolia (`1301`)**, and **Rea
 
 > **Note:** Workspace package names (`@reactive402/*`) and signed EIP-712 protocol domains retain the `Reactive402` identifier to preserve deployed contract and signature compatibility.
 >
-> **v0.3 On-Chain Automation Roadmap:** On `pooled-testnet-002`, Reactive Lasna executes all cross-chain prepare, commit, payout, and fee-allocation callbacks on-chain while a lightweight match-opener service (`apps/merchant-api/src/pooled-treasury.ts`) evaluates scarcity pricing and calls `openIntent()`. Migrating match opening and scarcity pricing directly into `PooledCoordinator` via [Reactive Cron subscriptions](https://dev.reactive.network/reactive-contracts#subscribing-to-cron-events) is planned for v0.3 to eliminate the off-chain opener completely.
+> **v0.3 On-Chain Automation (Zero Worker · Zero Indexer):** `SweepAutomator.sol` on Reactive Lasna handles merchant auto-enrollment, threshold-triggered snapshots, scarcity fee pricing, and `openIntent()` purely via Reactive event subscriptions (`MerchantVaultCreated`, per-vault `USDC.Transfer`, and `TreasuryMandates.setPolicy` hooks) — no off-chain treasury worker, no Cron, and no off-chain indexer process are required. `/treasury` and `agent:setup` status read directly from chain RPC.
 
 ## Documentation
 

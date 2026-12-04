@@ -73,7 +73,7 @@ flowchart TD
   UniRouter --- UniPVault
 ```
 
-> **v0.3 On-Chain Automation Note:** In `pooled-testnet-002`, Reactive Lasna handles all cross-chain prepare, commit, payout, and fee-allocation callbacks on-chain, while `apps/merchant-api/src/pooled-treasury.ts` currently opens eligible matches and applies scarcity fee bands. Planned v0.3 work ports match opening and scarcity pricing directly into `PooledCoordinator` using [Reactive Cron subscriptions](https://dev.reactive.network/reactive-contracts#subscribing-to-cron-events) so no off-chain worker is required.
+> **v0.3 On-Chain Automation (Zero Worker · Zero Indexer):** `SweepAutomator.sol` (`AbstractReactive` on Reactive Lasna) subscribes to `MerchantVaultCreated` and per-vault incoming `USDC.Transfer` logs, auto-enrolls merchants when their `TreasuryMandates` policy is set, evaluates scarcity fee bands on-chain, and calls `PooledCoordinator.openIntent()` autonomously. No off-chain treasury worker or indexer process is needed; `/treasury` and `agent:setup` status read directly from chain RPC.
 
 ---
 

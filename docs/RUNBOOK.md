@@ -64,7 +64,6 @@ Start the local callback relay, services, and Vite UI in separate terminals (wit
 pnpm --filter @reactive402/contracts relay:pooled-local
 pnpm --filter @reactive402/facilitator exec node --env-file="$demo_dir/facilitator.env" --import tsx src/local.ts
 pnpm --filter @reactive402/merchant-api exec node --env-file="$demo_dir/merchant.env" --import tsx src/local.ts
-pnpm --filter @reactive402/merchant-api exec node --env-file="$demo_dir/treasury.env" --import tsx src/pooled-treasury-local.ts
 POOLED_DEPLOYMENT="$POOLED_DEPLOYMENT" pnpm --filter @reactive402/web dev --host 127.0.0.1
 ```
 
@@ -92,14 +91,12 @@ To run the services against an exported `pooled-testnet-002` manifest (`POOLED_D
 - `POOLED_ENDPOINT_DIRECTORY`, `BASE_SEPOLIA_RPC`, `UNICHAIN_RPC`, `REACTIVE_RPC`, and a shared high-entropy `POOLED_PERMISSIONLESS_FACILITATOR_KEY`
 - **Facilitator:** `ALLOW_TESTNET_SERVICE=yes`, `SPONSOR_PRIVATE_KEY_84532`, `SPONSOR_PRIVATE_KEY_1301`, `COORDINATION_DB`
 - **Merchant API:** `RESOURCE_DB` (plus `AGENT_SERVICE_OWNER` and `AGENT_PUBLIC_BASE_URL` for agent onboarding)
-- **Treasury Worker:** `ALLOW_TESTNET_SERVICE=yes`, `POOLED_OPERATOR_PRIVATE_KEY`, `COORDINATION_DB`, `POOLED_TREASURY_DB`
 - **Web:** `POOLED_DEPLOYMENT` and the three RPC URLs (production hosting pairs static Vite with a persistent HTTPS gateway under `/api/v02`).
 
-Launch commands:
+Launch commands (no treasury worker or indexer required):
 
 ```sh
 ALLOW_TESTNET_SERVICE=yes pnpm --filter @reactive402/facilitator dev
 pnpm --filter @reactive402/merchant-api dev
-ALLOW_TESTNET_SERVICE=yes pnpm --filter @reactive402/merchant-api treasury:pooled-local
 pnpm --filter @reactive402/web dev --host 127.0.0.1
 ```
