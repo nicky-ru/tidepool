@@ -73,7 +73,11 @@ const clients = new Map(
       id,
       createPublicClient({
         chain: walletChain(id),
-        transport: http(`${api}/rpc/${id}`, { retryCount: 0, timeout: 10_000 }),
+        transport: http(`${api}/rpc/${id}`, {
+          retryCount: 2,
+          retryDelay: 400,
+          timeout: 10_000,
+        }),
       }),
     ]),
 );
