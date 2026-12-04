@@ -97,6 +97,7 @@ async function localRequest(req: IncomingMessage, res: ServerResponse) {
         coordinator: {
           chainId: coordinator.chainId,
           address: coordinator.address,
+          ...(coordinator.automator && { automator: coordinator.automator }),
           mandates: coordinator.mandates,
           system: coordinator.system,
           startBlock: coordinator.startBlock,
@@ -161,7 +162,7 @@ async function localRequest(req: IncomingMessage, res: ServerResponse) {
       upstream = loopback(
         configured[chainId] ?? `http://127.0.0.1:${ports.get(chainId)}`,
       );
-    } else if (deployment.release === 'pooled-testnet-002') {
+    } else if (deployment.release !== 'local-v02-001') {
       const testnet = [baseSepolia, unichainSepolia, reactiveTestnet].find(
         (chain) => chain.id === chainId,
       );
