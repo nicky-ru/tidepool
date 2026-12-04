@@ -5,8 +5,8 @@
       "project": ["scripts/*.mjs", "e2e/*.ts", "*.ts", "*.mjs"]
     },
     "apps/*": {
-      "entry": ["src/index.ts", "src/serverless.ts", "vercel-entry.cjs"],
-      "project": ["src/**/*.{ts,tsx}", "vercel-entry.cjs"]
+      "entry": ["src/index.ts", "src/serverless.ts"],
+      "project": ["src/**/*.{ts,tsx}"]
     },
     "packages/*": {
       "entry": ["src/index.ts"],

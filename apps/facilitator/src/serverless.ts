@@ -31,7 +31,7 @@ function rpcUrlForChain(chainId: number): string {
       : chainId === unichainSepolia.id
         ? process.env.UNICHAIN_RPC
         : process.env.REACTIVE_RPC;
-  const parsed = new URL(envUrl || chain.rpcUrls.default.http[0]!);
+  const parsed = new URL(envUrl?.trim() || chain.rpcUrls.default.http[0]!);
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
     throw new Error(`Invalid RPC URL for chain ${chainId}`);
   }
@@ -145,8 +145,12 @@ app.use(async (req, res, next) => {
       : Promise.resolve(buildHostedFacilitator());
     const handler = await ready;
     handler(req, res, next);
-  } catch {
+  } catch (error) {
     ready = undefined;
+    console.error(
+      'Hosted facilitator app initialization failed:',
+      error instanceof Error ? error.message : String(error),
+    );
     res.status(503).json({ error: 'hosted_adapter_unavailable', ready: false });
   }
 });

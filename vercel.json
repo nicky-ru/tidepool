@@ -14,7 +14,8 @@
     "merchant": {
       "root": "apps/merchant-api",
       "framework": "express",
-      "entrypoint": "vercel-entry.cjs",
+      "outputDirectory": "dist/vercel",
+      "entrypoint": "src/serverless.ts",
       "bindings": [
         {
           "type": "service",
@@ -27,7 +28,8 @@
     "facilitator": {
       "root": "apps/facilitator",
       "framework": "express",
-      "entrypoint": "vercel-entry.cjs"
+      "outputDirectory": "dist/vercel",
+      "entrypoint": "src/serverless.ts"
     }
   },
   "rewrites": [
