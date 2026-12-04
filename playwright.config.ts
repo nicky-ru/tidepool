@@ -4,7 +4,7 @@ const baseURL = 'http://127.0.0.1:' + port;
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: true,
-  workers: 3,
+  workers: process.env.CI ? 1 : 3,
   use: { baseURL, headless: true },
   webServer: {
     command:
