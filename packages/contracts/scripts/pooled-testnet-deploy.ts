@@ -62,7 +62,14 @@ import { testnetNetworks, testnetRpc } from './testnet-networks.js';
 const system = '0x8888888888888888888888888888888888888888';
 const rollups = { baseSepolia, unichainSepolia };
 const adoptedRelease = 'pooled-testnet-001';
-const permissionlessRelease = 'pooled-testnet-002';
+const permissionlessReleases = [
+  'pooled-testnet-002',
+  'pooled-testnet-003',
+] as const;
+const isPermissionlessRelease = (
+  value: string,
+): value is (typeof permissionlessReleases)[number] =>
+  (permissionlessReleases as readonly string[]).includes(value);
 const manifestStep = 'export-manifest';
 const lasnaRpcFeeCap = 10n ** 18n;
 
@@ -225,9 +232,9 @@ export async function deployPooledTestnetStep(
     );
   const operator = pooledAddress(requestedOperator, 'Operator');
   const exportManifest = step === manifestStep;
-  if (exportManifest && release !== permissionlessRelease)
+  if (exportManifest && !isPermissionlessRelease(release))
     throw new Error(
-      `${manifestStep} is available for ${permissionlessRelease}`,
+      `${manifestStep} is available for ${permissionlessReleases.join(' or ')}`,
     );
   if (release !== adoptedRelease && step.endsWith('-merchant-vault'))
     throw new Error(
@@ -352,7 +359,7 @@ export async function deployPooledTestnetStep(
     requireStep,
     chainId,
     correctiveOwner: () => {
-      if (release === permissionlessRelease && !process.env.MAKER)
+      if (isPermissionlessRelease(release) && !process.env.MAKER)
         return operator;
       const owner = pooledAddress(process.env.MAKER, 'Corrective vault owner');
       if (release === adoptedRelease && owner === operator)
@@ -507,14 +514,17 @@ export async function deployPooledTestnetStep(
       address: coordinator.address,
       functionName: 'mandates',
     });
+    const automator =
+      release === 'pooled-testnet-003' ? await confirmed('automator') : null;
     const manifest: PooledDeployment = {
       protocolVersion: '0.2',
-      release: permissionlessRelease,
+      release: release as 'pooled-testnet-002' | 'pooled-testnet-003',
       deploymentId,
       operator,
       coordinator: {
         chainId: chainId('lasna'),
         address: coordinator.address,
+        ...(automator && { automator: automator.address }),
         startBlock: String(coordinator.receipt.blockNumber),
         mandates,
         system,

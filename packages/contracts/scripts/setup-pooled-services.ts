@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { network } from 'hardhat';
 import { MultiProcessMutex } from '@nomicfoundation/hardhat-utils/synchronization';
 import type { NetworkConnection } from 'hardhat/types/network';
-import { isAddressEqual, parseEther, toHex, type Hex } from 'viem';
+import { isAddressEqual, parseEther, type Hex } from 'viem';
 import {
   generatePrivateKey,
   mnemonicToAccount,
@@ -195,6 +195,14 @@ await lock.use(async () => {
       }
       if ((await coord.read.fundingStatus())[1] < parseEther('0.01'))
         await coord.write.fundReserve({ value: parseEther('0.01') });
+      if (deployment.coordinator.automator) {
+        const automator = await cc.viem.getContractAt(
+          'SweepAutomator',
+          deployment.coordinator.automator,
+        );
+        if ((await automator.read.fundingStatus())[1] < parseEther('0.01'))
+          await automator.write.fundReserve({ value: parseEther('0.01') });
+      }
       await drain();
       if ((await register.read.epoch()) === 0n)
         await register.write.closeEpoch();
@@ -276,13 +284,6 @@ await lock.use(async () => {
         ...common,
         POOLED_PERMISSIONLESS_FACILITATOR_KEY: permissionlessKey,
         RESOURCE_DB: join(directory, 'payments.sqlite'),
-      });
-      await writeEnv('treasury', {
-        ...common,
-        COORDINATION_DB: db,
-        POOLED_SPONSOR_ADDRESS: sponsor.address,
-        POOLED_TREASURY_DB: join(directory, 'treasury.sqlite'),
-        POOLED_OPERATOR_PRIVATE_KEY: toHex(operator.getHdKey().privateKey!),
       });
       const m = deployment.merchants[0]!;
       await writeEnv('buyer', {

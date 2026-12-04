@@ -17,6 +17,7 @@ export type PooledClient = ReturnType<typeof createPublicClient>;
 export const creationSteps = {
   coordinator: { network: 'lasna', contract: 'PooledCoordinator' },
   'share-register': { network: 'lasna', contract: 'PoolShareRegister' },
+  automator: { network: 'lasna', contract: 'SweepAutomator' },
   'base-router': { network: 'baseSepolia', contract: 'PooledRouter' },
   'unichain-router': { network: 'unichainSepolia', contract: 'PooledRouter' },
   'base-pool-vault': { network: 'baseSepolia', contract: 'PoolVault' },
@@ -73,6 +74,7 @@ export async function planCreation(
       poolId,
       paymentChains.map((chain) => BigInt(context.chainId(chain))),
     ];
+  if (step === 'automator') return [coordinator, poolId];
 
   const { network, contract } = creationSteps[step];
   const { token, callbackProxy } = context.route(network);
@@ -177,6 +179,12 @@ export async function verifyCreationIdentity(
         throw new Error('Share register chain order mismatch');
       break;
     }
+    case 'SweepAutomator':
+      await Promise.all([
+        check('coordinator', args[0]!),
+        check('poolId', args[1]!),
+      ]);
+      break;
     case 'PooledRouter':
       await Promise.all(
         (

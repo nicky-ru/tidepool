@@ -22,6 +22,10 @@ import profile from '../../../docs/v0.2/local-profile.json' with { type: 'json' 
 
 const request = getAbiItem({ abi: abis.CoordinatorSystem, name: 'Request' });
 const evidence = getAbiItem({ abi: pooledAbis.PooledRouter, name: 'Evidence' });
+const merchantVaultCreated = getAbiItem({
+  abi: pooledAbis.PooledRouter,
+  name: 'MerchantVaultCreated',
+});
 const transfer = getAbiItem({ abi: abis.AuthorizationToken, name: 'Transfer' });
 
 type Result = { status: 'delivered' | 'blocked'; hash?: Hex; reason?: string };
@@ -73,6 +77,9 @@ export async function createLocalRelay(
     'CoordinatorSystem',
     coord.system as Address,
   );
+  const automator = coord.automator
+    ? await cc.viem.getContractAt('SweepAutomator', coord.automator)
+    : undefined;
   // A dedicated local relay wallet keeps its nonce stream separate from the policy operator.
   const relayWallet = (await cc.viem.getWalletClients())[7]!;
   const inputs: {
@@ -177,6 +184,7 @@ export async function createLocalRelay(
         addresses: [route.router, route.token],
         sink: async (log) => {
           const [topic, a, b, d] = log.topics;
+          const targets: Address[] = [];
           if (
             topic === toEventSelector(transfer) &&
             isAddressEqual(log.address, route.token)
@@ -186,7 +194,21 @@ export async function createLocalRelay(
               topics: log.topics,
               data: log.data,
             });
-            if (!vaults.has(args.from) && !vaults.has(args.to)) return;
+            if (vaults.has(args.from) || vaults.has(args.to))
+              targets.push(coord.address);
+            if (automator) {
+              const tracker = await automator.read.trackers([
+                BigInt(route.chainId),
+                args.to,
+              ]);
+              if (tracker[2]) targets.push(automator.address);
+            }
+          } else if (
+            topic === toEventSelector(merchantVaultCreated) &&
+            isAddressEqual(log.address, route.router) &&
+            automator
+          ) {
+            targets.push(automator.address);
           } else if (
             topic === toEventSelector(evidence) &&
             isAddressEqual(log.address, route.router)
@@ -222,32 +244,38 @@ export async function createLocalRelay(
               )
                 return;
             }
+            targets.push(coord.address);
           } else return;
-          const hash = await system.write.relay(
-            [
-              coord.address,
-              {
-                chainId: BigInt(route.chainId),
-                contractAddress: log.address,
-                topic0: BigInt(topic),
-                topic1: BigInt(a ?? 0),
-                topic2: BigInt(b ?? 0),
-                topic3: BigInt(d ?? 0),
-                data: log.data,
-                blockNumber: log.blockNumber,
-                blockHash: BigInt(log.blockHash),
-                txHash: BigInt(log.transactionHash),
-                logIndex: BigInt(log.logIndex),
-                opCode: BigInt(log.topics.length),
-              },
-            ],
-            { account: relayWallet.account },
-          );
-          assert.equal(
-            (await cclient.waitForTransactionReceipt({ hash })).status,
-            'success',
-          );
-          return { status: 'delivered', hash };
+          if (!targets.length) return;
+          const record = {
+            chainId: BigInt(route.chainId),
+            contractAddress: log.address,
+            topic0: BigInt(topic),
+            topic1: BigInt(a ?? 0),
+            topic2: BigInt(b ?? 0),
+            topic3: BigInt(d ?? 0),
+            data: log.data,
+            blockNumber: log.blockNumber,
+            blockHash: BigInt(log.blockHash),
+            txHash: BigInt(log.transactionHash),
+            logIndex: BigInt(log.logIndex),
+            opCode: BigInt(log.topics.length),
+          };
+          let lastHash: Hex | undefined;
+          for (const target of targets) {
+            const hash = await system.write.relay([target, record], {
+              account: relayWallet.account,
+            });
+            assert.equal(
+              (await cclient.waitForTransactionReceipt({ hash })).status,
+              'success',
+            );
+            lastHash = hash;
+          }
+          return {
+            status: 'delivered',
+            ...(lastHash !== undefined ? { hash: lastHash } : {}),
+          };
         },
       });
     }

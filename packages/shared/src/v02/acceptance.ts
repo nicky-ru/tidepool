@@ -40,12 +40,13 @@ export interface PooledRoute {
 
 export interface PooledDeployment {
   protocolVersion: '0.2';
-  release: 'local-v02-001' | 'pooled-testnet-002';
+  release: 'local-v02-001' | 'pooled-testnet-002' | 'pooled-testnet-003';
   deploymentId: Hex;
   operator: Address;
   coordinator: {
     chainId: number;
     address: Address;
+    automator?: Address;
     mandates: Address;
     system: Address;
     startBlock: string;
@@ -452,7 +453,9 @@ export function parsePooledDeployment(json: string): PooledDeployment {
   const [base, uni, reactive] = pooledTestnetChains;
   if (
     d.protocolVersion !== '0.2' ||
-    (!local && d.release !== 'pooled-testnet-002') ||
+    (!local &&
+      d.release !== 'pooled-testnet-002' &&
+      d.release !== 'pooled-testnet-003') ||
     !isHash(d.deploymentId) ||
     d.coordinator.chainId !== (local ? 31339 : reactive.id) ||
     d.routes.length !== 2 ||
@@ -476,6 +479,7 @@ export function parsePooledDeployment(json: string): PooledDeployment {
   for (const addr of [
     d.operator,
     d.coordinator.address,
+    ...(d.coordinator.automator ? [d.coordinator.automator] : []),
     d.coordinator.system,
     d.coordinator.mandates,
     d.pool.shareRegister,
@@ -549,7 +553,7 @@ export async function pooledServiceEnvironment(
   if (
     requireKeys &&
     ((dynamicKey !== undefined && dynamicKey.length < 24) ||
-      (deployment.release === 'pooled-testnet-002' && !dynamicKey))
+      (deployment.release !== 'local-v02-001' && !dynamicKey))
   )
     throw new Error(
       'Set a shared permissionless facilitator secret of at least 24 characters',
@@ -611,7 +615,7 @@ export async function pooledServiceEnvironment(
           timeout: 10000,
           retryCount: 0,
           ...(beforePublicRpcRequest &&
-            deployment.release === 'pooled-testnet-002' && {
+            deployment.release !== 'local-v02-001' && {
               onFetchRequest: async () => {
                 await beforePublicRpcRequest(id);
                 return undefined;

@@ -116,6 +116,14 @@ export async function deployPooledLocal({
     'registerPool',
     await coordinator.write.registerPool([poolId, register.address]),
   );
+  const automator = await coordinatorChain.viem.deployContract(
+    'SweepAutomator',
+    [coordinator.address, poolId],
+  );
+  await registered(
+    'setAutomator',
+    await coordinator.write.setAutomator([automator.address]),
+  );
   await registered(
     'configureLimits',
     await register.write.configureLimits([
@@ -166,6 +174,14 @@ export async function deployPooledLocal({
         vault.address,
       ]),
     );
+    await registered(
+      'registerRouteSubscription',
+      await automator.write.registerRouteSubscription([BigInt(chainId)]),
+    );
+    await registered(
+      'setDestinationFloor',
+      await automator.write.setDestinationFloor([BigInt(chainId), 1000000n]),
+    );
     const merchantVaults: { merchantId: Hex; vault: Address }[] = [];
     for (const { owner, merchantId, participantId } of merchants) {
       const merchantVault = await c.viem.deployContract('Vault', [
@@ -186,6 +202,15 @@ export async function deployPooledLocal({
         await coordinator.write.bindMerchant([
           merchantId,
           participantId,
+          owner,
+          BigInt(chainId),
+          merchantVault.address,
+        ]),
+      );
+      await registered(
+        'registerSeededMerchant',
+        await automator.write.registerSeededMerchant([
+          merchantId,
           owner,
           BigInt(chainId),
           merchantVault.address,
@@ -238,6 +263,7 @@ export async function deployPooledLocal({
     coordinator: {
       chainId: coordinatorId,
       address: coordinator.address,
+      automator: automator.address,
       mandates: await coordinator.read.mandates(),
       system,
       startBlock: String(startBlock),

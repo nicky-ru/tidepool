@@ -57,6 +57,12 @@ export const configurationSteps = {
   'bind-unichain-pool-vault': 'lasna',
   'bind-base-corrective-vault': 'lasna',
   'bind-unichain-corrective-vault': 'lasna',
+  'set-automator': 'lasna',
+  'fund-automator-reserve': 'lasna',
+  'automator-subscribe-base': 'lasna',
+  'automator-subscribe-unichain': 'lasna',
+  'automator-floor-base': 'lasna',
+  'automator-floor-unichain': 'lasna',
   'verify-pool': 'lasna',
 } as const satisfies Record<string, PooledNetwork>;
 
@@ -111,6 +117,14 @@ async function shareRegister(context: ConfigurationContext) {
   });
 }
 
+async function automatorContract(context: ConfigurationContext) {
+  return getContract({
+    client: await context.client('lasna'),
+    address: await context.confirmed('automator'),
+    abi: pooledAbis.SweepAutomator,
+  });
+}
+
 async function paymentRoute(
   context: ConfigurationContext,
   label: PaymentChain,
@@ -145,7 +159,8 @@ async function paymentRoute(
 
 type Route = Awaited<ReturnType<typeof paymentRoute>>;
 type Coordinator = Awaited<ReturnType<typeof coordinatorContract>>;
-type Payer = Coordinator | Route['router'];
+type Automator = Awaited<ReturnType<typeof automatorContract>>;
+type Payer = Coordinator | Automator | Route['router'];
 
 function assertAddress(actual: Address, expected: Address, label: string) {
   assert(
@@ -205,7 +220,7 @@ async function assertCorrectiveAdmission(
 
 function fundReserve(
   network: PooledNetwork,
-  contract: 'PooledCoordinator' | 'PooledRouter',
+  contract: 'PooledCoordinator' | 'PooledRouter' | 'SweepAutomator',
   payer: Payer,
   recordedOrReviewedAmount?: string,
 ): ConfigurationTransaction {
@@ -470,6 +485,28 @@ export async function planConfiguration(
       context.reserveAmount,
     );
   }
+  if (step === 'set-automator') {
+    const [coordinator, automator] = await Promise.all([
+      coordinatorContract(context),
+      automatorContract(context),
+    ]);
+    return {
+      contract: 'PooledCoordinator',
+      target: coordinator.address,
+      method: 'setAutomator',
+      args: [automator.address],
+      effect: `Set SweepAutomator ${automator.address} on PooledCoordinator`,
+    };
+  }
+  if (step === 'fund-automator-reserve') {
+    const automator = await automatorContract(context);
+    return fundReserve(
+      'lasna',
+      'SweepAutomator',
+      automator,
+      context.reserveAmount,
+    );
+  }
 
   const label = step.split('-').includes('base') ? 'base' : 'unichain';
   const route = await paymentRoute(context, label);
@@ -545,6 +582,28 @@ export async function planConfiguration(
         args: [poolId, chainId, vault.address],
         effect: `Bind ${label} pool vault ${vault.address} on Lasna and request its first snapshot`,
         check: () => checkBinding(context, coordinator, route, 'pool'),
+      };
+    }
+    case 'automator-subscribe-base':
+    case 'automator-subscribe-unichain': {
+      const automator = await automatorContract(context);
+      return {
+        contract: 'SweepAutomator',
+        target: automator.address,
+        method: 'registerRouteSubscription',
+        args: [chainId],
+        effect: `Subscribe SweepAutomator to MerchantVaultCreated on ${label} (${chainId})`,
+      };
+    }
+    case 'automator-floor-base':
+    case 'automator-floor-unichain': {
+      const automator = await automatorContract(context);
+      return {
+        contract: 'SweepAutomator',
+        target: automator.address,
+        method: 'setDestinationFloor',
+        args: [chainId, inventoryFloor],
+        effect: `Set SweepAutomator destination floor on ${label} (${chainId}) to 1 USDC`,
       };
     }
     case 'bind-base-corrective-vault':
