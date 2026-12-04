@@ -5,13 +5,15 @@
     "IPoolCoordinator": "7d155b5b0d25b36b2dce9adc73a72debd58ef6ae636d1bb86007ce0638f5ce10",
     "IPoolRouter": "33c8b884a59c5fd2316c6e4087fd8f4a6f2104505167a38092ff2a1b388cf103",
     "IShareRegister": "ec53e6adb244b0be2e99736a643c51e9a6168d214aa7b720f0ec336318c7be9c",
+    "ISweepAutomator": "d9175372c50fd0b00438d81161f83d988c6722e71bde6909cef169f76686b2f2",
     "PoolProtocol": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "PoolShareRegister": "b8e4177063d6c68b140b2b75240bf4526bb6377a240ac544e0a95abb3d8b2aa7",
     "IVaultRegistry": "646c8ecba957817f133ae27d82de1d94bb4406be69b139bb118d41adff2f563e",
     "PoolVault": "2af67d780d46cf50897b480ad0197d88ff8fbfc934b406a5d3bf73e8e1d4ac56",
-    "PooledCoordinator": "4402030c2df9d782aea58dc9423e4cfb601634c2f4943f333c62e115c289ba20",
+    "PooledCoordinator": "a62c65695fe92c4745dda55c08c3d328deb93542e70bb6c71e67b7710634416e",
     "PooledRouter": "465cca8b386c60e392e066436768151917112627cea74be0c6cea653fcc11090",
-    "IMandateRegistry": "688709c63a818bfd86196cc1f83dbc479faa6a861728b79806880b7c77c3a2fd",
+    "SweepAutomator": "2ba16326d2b9b6ef2fb0e7826103bd874561840dd2378984f330317db91b8f1a",
+    "IMandateRegistry": "bd7637435d89af328f1b2086f934c48fbfe2e3a15cabb3561294bb121b7f7718",
     "TreasuryMandates": "bd1b862c3b5a1512acc3cee2306208cfff5fbc4569995795bc85b534b8275a44"
   }
 }

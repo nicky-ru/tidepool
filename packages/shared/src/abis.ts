@@ -2124,6 +2124,104 @@ export const abis = {
       "type": "event"
     },
     {
+      "anonymous": false,
+      "inputs": [
+        {
+          "indexed": true,
+          "internalType": "address",
+          "name": "subscriber",
+          "type": "address"
+        },
+        {
+          "indexed": false,
+          "internalType": "uint256",
+          "name": "chainId",
+          "type": "uint256"
+        },
+        {
+          "indexed": false,
+          "internalType": "address",
+          "name": "contractAddress",
+          "type": "address"
+        },
+        {
+          "indexed": false,
+          "internalType": "uint256",
+          "name": "topic0",
+          "type": "uint256"
+        },
+        {
+          "indexed": false,
+          "internalType": "uint256",
+          "name": "topic1",
+          "type": "uint256"
+        },
+        {
+          "indexed": false,
+          "internalType": "uint256",
+          "name": "topic2",
+          "type": "uint256"
+        },
+        {
+          "indexed": false,
+          "internalType": "uint256",
+          "name": "topic3",
+          "type": "uint256"
+        }
+      ],
+      "name": "Subscribed",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        {
+          "indexed": true,
+          "internalType": "address",
+          "name": "subscriber",
+          "type": "address"
+        },
+        {
+          "indexed": false,
+          "internalType": "uint256",
+          "name": "chainId",
+          "type": "uint256"
+        },
+        {
+          "indexed": false,
+          "internalType": "address",
+          "name": "contractAddress",
+          "type": "address"
+        },
+        {
+          "indexed": false,
+          "internalType": "uint256",
+          "name": "topic0",
+          "type": "uint256"
+        },
+        {
+          "indexed": false,
+          "internalType": "uint256",
+          "name": "topic1",
+          "type": "uint256"
+        },
+        {
+          "indexed": false,
+          "internalType": "uint256",
+          "name": "topic2",
+          "type": "uint256"
+        },
+        {
+          "indexed": false,
+          "internalType": "uint256",
+          "name": "topic3",
+          "type": "uint256"
+        }
+      ],
+      "name": "Unsubscribed",
+      "type": "event"
+    },
+    {
       "inputs": [],
       "name": "callbacks",
       "outputs": [
@@ -2393,32 +2491,32 @@ export const abis = {
       "inputs": [
         {
           "internalType": "uint256",
-          "name": "",
+          "name": "chainId",
           "type": "uint256"
         },
         {
           "internalType": "address",
-          "name": "",
+          "name": "contractAddress",
           "type": "address"
         },
         {
           "internalType": "uint256",
-          "name": "",
+          "name": "topic0",
           "type": "uint256"
         },
         {
           "internalType": "uint256",
-          "name": "",
+          "name": "topic1",
           "type": "uint256"
         },
         {
           "internalType": "uint256",
-          "name": "",
+          "name": "topic2",
           "type": "uint256"
         },
         {
           "internalType": "uint256",
-          "name": "",
+          "name": "topic3",
           "type": "uint256"
         }
       ],
@@ -2430,6 +2528,57 @@ export const abis = {
     {
       "inputs": [],
       "name": "subscriptions",
+      "outputs": [
+        {
+          "internalType": "uint256",
+          "name": "",
+          "type": "uint256"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "chainId",
+          "type": "uint256"
+        },
+        {
+          "internalType": "address",
+          "name": "contractAddress",
+          "type": "address"
+        },
+        {
+          "internalType": "uint256",
+          "name": "topic0",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "topic1",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "topic2",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "topic3",
+          "type": "uint256"
+        }
+      ],
+      "name": "unsubscribe",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "unsubscriptions",
       "outputs": [
         {
           "internalType": "uint256",

@@ -15,6 +15,7 @@ import {
   Decision,
   IPoolRouter,
   IShareRegister,
+  ISweepAutomator,
   Barrier,
   InvalidState,
   InvalidTerms,
@@ -74,6 +75,8 @@ contract PooledCoordinator is AbstractReactive {
   uint256 public merchantCount;
   mapping(bytes32 => address) public correctiveOwner;
   mapping(bytes32 => mapping(uint256 => address)) public correctiveVaults;
+  address public automator;
+  event AutomatorUpdated(address indexed automator);
   function bindCorrective(
     bytes32 participant,
     address owner,
@@ -131,6 +134,29 @@ contract PooledCoordinator is AbstractReactive {
   modifier admin() {
     if (msg.sender != operator) revert Unauthorized();
     _;
+  }
+  modifier adminOrAutomator() {
+    _checkAdminOrAutomator();
+    _;
+  }
+  function _checkAdminOrAutomator() private view {
+    if (msg.sender != operator && msg.sender != automator)
+      revert Unauthorized();
+  }
+  function _notifyUpdate(uint256 chain, address vault) private {
+    address a = automator;
+    if (a != address(0))
+      try ISweepAutomator(a).onCoordinatorUpdate(chain, vault) {} catch {}
+  }
+  function setAutomator(address automator_) external admin {
+    automator = automator_;
+    emit AutomatorUpdated(automator_);
+  }
+  function notifyPolicyUpdated(bytes32 merchant) external {
+    if (msg.sender != address(mandates)) revert Unauthorized();
+    address a = automator;
+    if (a != address(0))
+      try ISweepAutomator(a).onPolicyUpdated(merchant) {} catch {}
   }
   function fundingStatus()
     external
@@ -226,7 +252,7 @@ contract PooledCoordinator is AbstractReactive {
     address owner,
     uint256 chain,
     address vault
-  ) external admin {
+  ) external adminOrAutomator {
     bytes32 id = PoolProtocol.merchantId(deploymentId, owner);
     if (
       owner == address(0) ||
@@ -272,7 +298,7 @@ contract PooledCoordinator is AbstractReactive {
     );
     _reconcile(chain, vault);
   }
-  function reconcile(uint256 chain, address vault) external admin {
+  function reconcile(uint256 chain, address vault) external adminOrAutomator {
     Book storage b = books[chain][vault];
     if (!b.bound) revert InvalidTerms();
     if (b.canonicalMerchant != 0) {
@@ -409,8 +435,8 @@ contract PooledCoordinator is AbstractReactive {
       t.operatorRecipient == address(0)
     ) revert InvalidTerms();
     if (books[t.sourceChainId][t.sourceVault].canonicalMerchant != 0) {
-      if (t.authorizationKind != 1 || msg.sender != operator)
-        revert Unauthorized();
+      if (t.authorizationKind != 1) revert Unauthorized();
+      _checkAdminOrAutomator();
       _requireFunded();
     }
     if (
@@ -426,11 +452,11 @@ contract PooledCoordinator is AbstractReactive {
       t.quoteExpiresAt > t.prepareDeadline
     ) revert InvalidTerms();
     threshold = mandates.verify(t, l, sig, signer);
-    if (
-      t.authorizationKind == 1 &&
-      (msg.sender != operator ||
-        books[t.sourceChainId][t.sourceVault].cash.observed() < threshold)
-    ) revert Unauthorized();
+    if (t.authorizationKind == 1) {
+      _checkAdminOrAutomator();
+      if (books[t.sourceChainId][t.sourceVault].cash.observed() < threshold)
+        revert Unauthorized();
+    }
     if (
       !_ready(t.sourceChainId, t.sourceVault) ||
       !_ready(t.sourceChainId, t.sourcePoolVault) ||
@@ -601,6 +627,7 @@ contract PooledCoordinator is AbstractReactive {
         l.blockNumber,
         l.logIndex
       );
+      if (g == b.generation && b.cash.ready()) _notifyUpdate(l.chainId, vault);
     }
   }
   function _leg(
@@ -663,6 +690,7 @@ contract PooledCoordinator is AbstractReactive {
     delete activeMatch[m.terms.poolId];
     delete sourceLock[m.terms.sourceChainId][m.terms.sourceVault];
     emit MatchFinalized(id, m.decision);
+    _notifyUpdate(m.terms.sourceChainId, m.terms.sourceVault);
   }
   function _decision(bytes32 id, Match storage m, Decision d) private {
     m.decision = d;

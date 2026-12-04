@@ -147,6 +147,10 @@ interface IShareRegister {
   function barrier(uint256 chainId, Barrier calldata b) external;
   function applied(uint256 chainId, uint256 epoch) external;
 }
+interface ISweepAutomator {
+  function onPolicyUpdated(bytes32 merchantId) external;
+  function onCoordinatorUpdate(uint256 chainId, address vault) external;
+}
 error Unauthorized();
 error InvalidTerms();
 error InvalidState();
@@ -166,6 +170,12 @@ library PoolProtocol {
   }
   function hash(MatchTerms memory t) internal pure returns (bytes32) {
     return keccak256(abi.encode(keccak256('Reactive402.Match.v2'), t));
+  }
+  function standingDigest(MatchTerms memory t) internal pure returns (bytes32) {
+    t.authorizationDigest = bytes32(0);
+    bytes32 quote = keccak256(abi.encode(keccak256('Reactive402.Quote.v2'), t));
+    return
+      keccak256(abi.encode(keccak256('Reactive402.PolicyIntent.v2'), quote));
   }
   function digest(
     MatchTerms memory t,

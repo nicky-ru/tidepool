@@ -22,6 +22,7 @@ interface IMandateRegistry {
     bytes32 pool,
     uint256 chain
   ) external view returns (address);
+  function notifyPolicyUpdated(bytes32 merchant) external;
 }
 /// @notice Owner-configured authority for new work in this deployment. Each source
 /// chooses its own exact lot, destination, beneficiaries, reserve floor and ceiling.
@@ -87,6 +88,7 @@ contract TreasuryMandates {
       ruleRevision[merchant][r.sourceChainId] = next;
     }
     emit PolicyUpdated(merchant, next, update);
+    try registry.notifyPolicyUpdated(merchant) {} catch {}
   }
   function authorizesEnrollment(
     bytes32 merchant,
@@ -144,15 +146,8 @@ contract TreasuryMandates {
       t.prepareDeadline > r.expiresAt ||
       signature.length != 0
     ) revert InvalidTerms();
-    MatchTerms memory copy = t;
-    copy.authorizationDigest = 0;
-    bytes32 quote = keccak256(
-      abi.encode(keccak256('Reactive402.Quote.v2'), copy)
-    );
-    if (
-      t.authorizationDigest !=
-      keccak256(abi.encode(keccak256('Reactive402.PolicyIntent.v2'), quote))
-    ) revert Unauthorized();
+    if (t.authorizationDigest != PoolProtocol.standingDigest(t))
+      revert Unauthorized();
     return r.accumulationThreshold;
   }
 }
