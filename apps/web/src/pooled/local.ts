@@ -502,7 +502,7 @@ type Load<T> = { key: string; value?: T; error?: string };
 export function useRead<T>(
   key: string | undefined,
   load: () => Promise<T>,
-  interval = 3000,
+  interval = 15_000,
   done?: (value: T) => boolean,
 ) {
   const loader = useRef(load);
