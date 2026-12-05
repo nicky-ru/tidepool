@@ -116,7 +116,9 @@ export async function withPooledBrowser<T>(
     const appUrl = () => /http:\/\/127\.0\.0\.1:\d+\//.exec(web.output())?.[0];
     await waitFor(appUrl, [web]);
     await waitFor(async () => {
-      const response = await fetch(env.POOLED_MERCHANT_URL + '/api/v02/agent');
+      const response = await fetch(
+        env.POOLED_MERCHANT_URL + '/api/v02/agent/deployment',
+      );
       return response.ok;
     }, services);
 
