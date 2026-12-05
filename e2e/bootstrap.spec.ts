@@ -1,18 +1,37 @@
 import { test, expect } from '@playwright/test';
 
-for (const path of ['/', '/testnet']) {
-  test(`opens Tidepool Treasury from ${path}`, async ({ page }) => {
-    await page.goto(path);
-    await expect(page).toHaveURL(/\/treasury$/);
-    await expect(page).toHaveTitle('Tidepool');
-    await expect(
-      page.getByRole('heading', { name: 'Merchant treasury' }),
-    ).toBeVisible();
-    await expect(
-      page.getByRole('link', { name: 'Treasury', exact: true }),
-    ).toHaveAttribute('aria-current', 'page');
-  });
-}
+test('renders the Tidepool landing page at / and navigates to /treasury', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page).toHaveTitle('Tidepool');
+  await expect(
+    page.getByRole('heading', {
+      name: 'Get paid on any chain. Set one rule. Forget it.',
+    }),
+  ).toBeVisible();
+  await page.getByRole('link', { name: 'Open Treasury' }).first().click();
+  await expect(page).toHaveURL(/\/treasury$/);
+  await expect(
+    page.getByRole('heading', { name: 'Merchant treasury' }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('link', { name: 'Treasury', exact: true }),
+  ).toHaveAttribute('aria-current', 'page');
+});
+
+test('opens Tidepool Treasury from /testnet', async ({ page }) => {
+  await page.goto('/testnet');
+  await expect(page).toHaveURL(/\/treasury$/);
+  await expect(page).toHaveTitle('Tidepool');
+  await expect(
+    page.getByRole('heading', { name: 'Merchant treasury' }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('link', { name: 'Treasury', exact: true }),
+  ).toHaveAttribute('aria-current', 'page');
+});
 
 test('recovers the Lasna wallet label after a failed startup chain read', async ({
   page,
