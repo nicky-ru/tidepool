@@ -405,10 +405,10 @@ export async function readTreasuryView(
   const unfundedReserve = feeReserves.some(
     (r) => BigInt(r.debt) > 0n || BigInt(r.reserve) === 0n,
   );
-  const blockReason = paused
-    ? 'treasury_paused'
-    : unfundedReserve
-      ? 'native_funding'
+  const blockReason = unfundedReserve
+    ? 'native_funding'
+    : paused
+      ? 'treasury_paused'
       : null;
 
   const merchantIds = new Set<Hex>(d.merchants.map((m) => m.merchantId));

@@ -347,6 +347,7 @@ async function newMerchantJourney(
     await page.getByLabel('Maximum fee (USDC)').fill('0.001');
     await page.getByRole('button', { name: 'Review policy' }).click();
     await page.getByRole('button', { name: 'Switch to Lasna' }).click();
+    await fixture.pauseCoordinator(true);
     await page.getByRole('button', { name: 'Save policy' }).click();
     await continueToWallet(page);
     expect((await fixture.setDestinationCallbackDebt(1n)).status).toBe(
@@ -361,6 +362,13 @@ async function newMerchantJourney(
     expect((await fixture.setDestinationCallbackDebt(0n)).status).toBe(
       'success',
     );
+    await fixture.pauseCoordinator(false);
+    await fixture.chainAt(deployment.coordinator.chainId).writer.writeContract({
+      abi: pooledAbis.PooledCoordinator,
+      address: deployment.coordinator.address,
+      functionName: 'reconcile',
+      args: [BigInt(source!.chainId), vault],
+    });
     await expect
       .poll(
         async () =>
