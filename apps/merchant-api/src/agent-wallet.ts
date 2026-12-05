@@ -17,6 +17,7 @@ import {
   pooledAbis,
   derivedPooledMerchant,
   parsePooledDeployment,
+  pooledTestnetDeployment,
   type PooledDeployment,
 } from '@reactive402/shared/pooled';
 import {
@@ -33,40 +34,33 @@ export interface SignedStep {
   chainId: number;
   maximumCost: string;
 }
-// Public signing targets from the pooled-testnet-002 deployment and its mined
-// release receipts. The two origin deployments used the same creation nonces.
+// Public signing targets are pinned to the canonical pooledTestnetDeployment
+// (pooled-testnet-003) exported by @reactive402/shared/pooled.
 export function checkedDeployment(manifest: unknown, entry: string) {
   const d = parsePooledDeployment(JSON.stringify(manifest));
   if (d.release === 'local-v02-001') {
     if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(entry).hostname))
       throw Error('Local deployment requires a loopback service');
-  } else if (
-    d.deploymentId !==
-      '0x7a8ca220d89fb2ee78d2b5a682e1ed872efd4211fd757d460d4fa1152f54147e' ||
-    d.pool.poolId !==
-      '0x20db3f535cc6c7727ea9424142a9d737dd9e090fa4dd4bb93069482a87a0c095' ||
-    !isAddressEqual(d.operator, '0xc5105A00dabd62DeeF03db53B5946eE05ac38A7d') ||
-    !isAddressEqual(
-      d.coordinator.address,
-      '0xCb37504f28a94d270085807aF98791c8a94B30E1',
-    ) ||
-    !isAddressEqual(
-      d.coordinator.mandates,
-      '0x8E88AFd9f4F5AC9147354331e198769F5CA6D549',
-    ) ||
-    d.routes.some(
-      (r) =>
-        !isAddressEqual(
-          r.router,
-          '0x50ADE3695004E44259976cFeb55bcC25169bA36c',
-        ) ||
-        !isAddressEqual(
-          r.poolVault,
-          '0x491F542be02413fEB6f7aa5DE9B14AAe71bBfbEb',
-        ),
+  } else {
+    const pinned = pooledTestnetDeployment;
+    if (
+      d.release !== pinned.release ||
+      d.deploymentId !== pinned.deploymentId ||
+      d.pool.poolId !== pinned.pool.poolId ||
+      !isAddressEqual(d.operator, pinned.operator) ||
+      !isAddressEqual(d.coordinator.address, pinned.coordinator.address) ||
+      !isAddressEqual(d.coordinator.mandates, pinned.coordinator.mandates) ||
+      d.routes.some((r) => {
+        const expected = pinned.routes.find((p) => p.chainId === r.chainId);
+        return (
+          !expected ||
+          !isAddressEqual(r.router, expected.router) ||
+          !isAddressEqual(r.poolVault, expected.poolVault)
+        );
+      })
     )
-  )
-    throw Error('Unrecognized public signing targets');
+      throw Error('Unrecognized public signing targets');
+  }
   return d;
 }
 function agentNetwork(id: number, overrides: Record<string, string>) {

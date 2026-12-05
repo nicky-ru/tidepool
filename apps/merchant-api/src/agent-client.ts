@@ -232,7 +232,7 @@ export async function runSetup() {
     }
     checkedDeployment(state.deployment, entry);
     if (
-      state.deployment.release === 'pooled-testnet-002' &&
+      state.deployment.release !== 'local-v02-001' &&
       process.env.ALLOW_TESTNET_SERVICE !== 'yes'
     )
       throw Error('Set ALLOW_TESTNET_SERVICE=yes for public testnet execution');

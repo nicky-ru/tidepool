@@ -4,7 +4,10 @@ import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { encodeFunctionData, erc20Abi, zeroHash, type Address } from 'viem';
-import type { PooledDeployment } from '@reactive402/shared/pooled';
+import {
+  pooledTestnetDeployment,
+  type PooledDeployment,
+} from '@reactive402/shared/pooled';
 import {
   encodePaymentRequiredHeader,
   encodePaymentResponseHeader,
@@ -128,6 +131,23 @@ test('discovery cannot relabel a public chain as local or redirect local signers
   expect(() =>
     checkedDeployment(deployment, 'https://foreign.example/agent'),
   ).toThrow('loopback');
+  expect(
+    checkedDeployment(
+      pooledTestnetDeployment,
+      'https://tidepool.example/api/v02/agent',
+    ).release,
+  ).toBe('pooled-testnet-003');
+  expect(() =>
+    checkedDeployment(
+      {
+        ...pooledTestnetDeployment,
+        routes: pooledTestnetDeployment.routes.map((r, i) =>
+          i === 1 ? { ...r, router: address(99) } : r,
+        ),
+      },
+      'https://tidepool.example/api/v02/agent',
+    ),
+  ).toThrow('Unrecognized public signing targets');
 });
 test('service discovery rejects foreign origins before making authenticated requests', () => {
   expect(

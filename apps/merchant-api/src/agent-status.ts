@@ -67,6 +67,22 @@ async function paginatedLogs<T>(
   return out;
 }
 
+function scanStart(
+  startBlock: string,
+  previewBlock: string | undefined,
+  head: bigint,
+  usePreview: boolean,
+  local: boolean,
+): bigint {
+  const base = BigInt(startBlock);
+  if (usePreview && previewBlock && /^\d+$/.test(previewBlock)) {
+    const preview = BigInt(previewBlock);
+    return preview > base ? preview : base;
+  }
+  if (!local && head > base + 10_000n) return head - 10_000n;
+  return base;
+}
+
 async function paymentReceipt(
   d: PooledDeployment,
   rpc: PublicClient,
@@ -75,12 +91,15 @@ async function paymentReceipt(
   from: Address,
   to: Address,
   amount: bigint,
+  previewBlock: string | undefined,
+  usePreview: boolean,
 ) {
   const head = await rpc.getBlockNumber();
+  const local = d.release === 'local-v02-001';
   const logs = await paginatedLogs(
-    BigInt(route.startBlock),
+    scanStart(route.startBlock, previewBlock, head, usePreview, local),
     head,
-    d.release === 'local-v02-001',
+    local,
     (fromBlock, toBlock) =>
       rpc.getLogs({
         address: route.router,
@@ -165,10 +184,21 @@ export async function agentJobStatus(
     const coordClient = clients.get(d.coordinator.chainId);
     if (!coordClient) throw new Error('Missing coordinator RPC');
     const block = await coordClient.getBlock();
-    const openedLogs = await paginatedLogs(
-      BigInt(d.coordinator.startBlock),
+    const local = d.release === 'local-v02-001';
+    const isNewPolicy =
+      Boolean(plan.receipts.policy) ||
+      plan.policyRevision !== plan.expectedRevision;
+    const coordStart = scanStart(
+      d.coordinator.startBlock,
+      plan.previewBlocks[String(d.coordinator.chainId)],
       block.number,
-      d.release === 'local-v02-001',
+      isNewPolicy,
+      local,
+    );
+    const openedLogs = await paginatedLogs(
+      coordStart,
+      block.number,
+      local,
       (fromBlock, toBlock) =>
         coordClient.getLogs({
           address: d.coordinator.address,
@@ -215,6 +245,8 @@ export async function agentJobStatus(
           t.sourceVault,
           t.sourcePoolVault,
           t.grossDebit,
+          plan.previewBlocks[String(srcRoute.chainId)],
+          isNewPolicy,
         ),
         paymentReceipt(
           d,
@@ -224,22 +256,33 @@ export async function agentJobStatus(
           t.destinationPoolVault,
           t.destinationRecipient,
           t.netCredit,
+          plan.previewBlocks[String(dstRoute.chainId)],
+          isNewPolicy,
         ),
         allocated
-          ? paginatedLogs(
-              BigInt(srcRoute.startBlock),
-              await srcClient.getBlockNumber(),
-              d.release === 'local-v02-001',
-              (fromBlock, toBlock) =>
-                srcClient.getLogs({
-                  address: srcRoute.router,
-                  event: sourceAllocated,
-                  args: { matchId },
-                  fromBlock,
-                  toBlock,
-                  strict: true,
-                }),
-            )
+          ? (async () => {
+              const srcHead = await srcClient.getBlockNumber();
+              return paginatedLogs(
+                scanStart(
+                  srcRoute.startBlock,
+                  plan.previewBlocks[String(srcRoute.chainId)],
+                  srcHead,
+                  isNewPolicy,
+                  local,
+                ),
+                srcHead,
+                local,
+                (fromBlock, toBlock) =>
+                  srcClient.getLogs({
+                    address: srcRoute.router,
+                    event: sourceAllocated,
+                    args: { matchId },
+                    fromBlock,
+                    toBlock,
+                    strict: true,
+                  }),
+              );
+            })()
           : Promise.resolve([]),
       ]);
       const allocLog = allocLogs.at(-1);
@@ -309,9 +352,15 @@ export async function agentJobStatus(
             args: [plan.depositId],
           }),
           paginatedLogs(
-            BigInt(d.coordinator.startBlock),
+            scanStart(
+              d.coordinator.startBlock,
+              plan.previewBlocks[String(d.coordinator.chainId)],
+              block.number,
+              Boolean(plan.receipts.deposit) || isNewPolicy,
+              local,
+            ),
             block.number,
-            d.release === 'local-v02-001',
+            local,
             (fromBlock, toBlock) =>
               coordClient.getLogs({
                 address: d.pool.shareRegister,

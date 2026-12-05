@@ -152,7 +152,7 @@ if (process.argv[1]?.endsWith('/buyer.ts')) {
     false,
   );
   if (
-    deployment.release === 'pooled-testnet-002' &&
+    deployment.release !== 'local-v02-001' &&
     process.env.ALLOW_TESTNET_PURCHASE !== 'yes'
   )
     throw new Error(

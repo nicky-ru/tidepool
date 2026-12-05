@@ -15,8 +15,7 @@ export function mountAgentDiscovery(
     const owner = process.env.AGENT_SERVICE_OWNER;
     const route = deployment.routes.find(
       (r) =>
-        r.chainId ===
-        (deployment.release === 'pooled-testnet-002' ? 84532 : 31337),
+        r.chainId === (deployment.release === 'local-v02-001' ? 31337 : 84532),
     );
     if (!owner || !route)
       return void res.status(503).json({ error: 'setup_service_unconfigured' });
@@ -81,6 +80,7 @@ export function mountAgentDiscovery(
       coordinator: {
         chainId: coordinator.chainId,
         address: coordinator.address,
+        ...(coordinator.automator ? { automator: coordinator.automator } : {}),
         mandates: coordinator.mandates,
         system: coordinator.system,
         startBlock: coordinator.startBlock,

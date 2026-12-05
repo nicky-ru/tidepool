@@ -24,7 +24,7 @@ function sponsor(chainId: number) {
 const { deployment, clients, keys, dynamicKey, loadEndpoint } =
   await pooledServiceEnvironment(process.env, (path) => readFile(path, 'utf8'));
 if (
-  deployment.release === 'pooled-testnet-002' &&
+  deployment.release !== 'local-v02-001' &&
   process.env.ALLOW_TESTNET_SERVICE !== 'yes'
 )
   throw new Error(
@@ -65,9 +65,9 @@ const app = createFacilitatorApp(
               getAddress(process.env.AGENT_SERVICE_OWNER),
             ).merchantId,
             network:
-              deployment.release === 'pooled-testnet-002'
-                ? 'eip155:84532'
-                : 'eip155:31337',
+              deployment.release === 'local-v02-001'
+                ? 'eip155:31337'
+                : 'eip155:84532',
           }
         : undefined,
     },
