@@ -41,8 +41,28 @@ function pathFor(
   );
 }
 
-export async function publishAgentPreference(
-  directory: string,
+export interface ValidatedAgentPreference {
+  policyRevision: string;
+  destinationsInPreferenceOrder: number[];
+  allowRetainLocally: false;
+}
+
+export interface SignedAgentPreferenceRecord {
+  document: AgentPreference;
+  signature: Hex;
+}
+
+export interface AgentPreferenceStore {
+  publish(document: AgentPreference, signature: Hex): Promise<void>;
+  read(
+    deployment: PooledDeployment,
+    merchant: PooledMerchant,
+    revision: bigint,
+    now: bigint,
+  ): Promise<ValidatedAgentPreference | null>;
+}
+
+export async function verifyAgentPreferenceSignature(
   document: AgentPreference,
   signature: Hex,
 ) {
@@ -54,6 +74,46 @@ export async function publishAgentPreference(
     }).catch(() => false))
   )
     throw new Error('Invalid agent preference signature');
+}
+
+export async function validateAgentPreferenceRecord(
+  record: SignedAgentPreferenceRecord,
+  deployment: PooledDeployment,
+  merchant: PooledMerchant,
+  revision: bigint,
+  now: bigint,
+): Promise<ValidatedAgentPreference | null> {
+  const { document, signature } = record;
+  if (
+    revision === 0n ||
+    document.policyRevision !== revision.toString() ||
+    document.deploymentId.toLowerCase() !==
+      deployment.deploymentId.toLowerCase() ||
+    document.merchantId.toLowerCase() !== merchant.merchantId.toLowerCase() ||
+    document.owner.toLowerCase() !== merchant.owner.toLowerCase() ||
+    document.destinationChainId !== deployment.routes[1]?.chainId ||
+    !/^[1-9]\d{0,77}$/.test(document.expiresAt) ||
+    BigInt(document.expiresAt) <= now ||
+    !(await verifyMessage({
+      address: merchant.owner,
+      signature,
+      message: agentPreferenceMessage(document),
+    }).catch(() => false))
+  )
+    return null;
+  return {
+    policyRevision: document.policyRevision,
+    destinationsInPreferenceOrder: [document.destinationChainId],
+    allowRetainLocally: false,
+  };
+}
+
+export async function publishAgentPreference(
+  directory: string,
+  document: AgentPreference,
+  signature: Hex,
+) {
+  await verifyAgentPreferenceSignature(document, signature);
   const file = pathFor(
     directory,
     document.deploymentId,
@@ -90,30 +150,34 @@ export async function readAgentPreference(
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
   }
-  const { document, signature } = JSON.parse(raw) as {
-    document: AgentPreference;
-    signature: Hex;
-  };
-  if (
-    revision === 0n ||
-    document.policyRevision !== revision.toString() ||
-    document.deploymentId.toLowerCase() !==
-      deployment.deploymentId.toLowerCase() ||
-    document.merchantId.toLowerCase() !== merchant.merchantId.toLowerCase() ||
-    document.owner.toLowerCase() !== merchant.owner.toLowerCase() ||
-    document.destinationChainId !== deployment.routes[1]?.chainId ||
-    !/^[1-9]\d{0,77}$/.test(document.expiresAt) ||
-    BigInt(document.expiresAt) <= now ||
-    !(await verifyMessage({
-      address: merchant.owner,
-      signature,
-      message: agentPreferenceMessage(document),
-    }).catch(() => false))
-  )
-    return null;
-  return {
-    policyRevision: document.policyRevision,
-    destinationsInPreferenceOrder: [document.destinationChainId],
-    allowRetainLocally: false,
-  };
+  return validateAgentPreferenceRecord(
+    JSON.parse(raw) as SignedAgentPreferenceRecord,
+    deployment,
+    merchant,
+    revision,
+    now,
+  );
+}
+
+export class FileAgentPreferenceStore implements AgentPreferenceStore {
+  constructor(private readonly directory: string) {}
+
+  publish(document: AgentPreference, signature: Hex): Promise<void> {
+    return publishAgentPreference(this.directory, document, signature);
+  }
+
+  read(
+    deployment: PooledDeployment,
+    merchant: PooledMerchant,
+    revision: bigint,
+    now: bigint,
+  ): Promise<ValidatedAgentPreference | null> {
+    return readAgentPreference(
+      this.directory,
+      deployment,
+      merchant,
+      revision,
+      now,
+    );
+  }
 }

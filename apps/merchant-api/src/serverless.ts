@@ -13,6 +13,7 @@ import {
   type PublicClient,
 } from 'viem';
 import { baseSepolia, reactiveTestnet, unichainSepolia } from 'viem/chains';
+import { mountAgentApi } from './agent-api.js';
 import { mountAgentDiscovery } from './agent-discovery.js';
 import { PostgresMerchantStore } from './pg-store.js';
 import { pooledMerchantApp } from './pooled-payments.js';
@@ -66,6 +67,7 @@ function buildHostedApp(): Express {
 
   const root = express();
   root.disable('x-powered-by');
+  root.set('trust proxy', 1);
   root.use((_req, res, next) => {
     res.set('Cache-Control', 'no-store');
     next();
@@ -91,6 +93,9 @@ function buildHostedApp(): Express {
       coordinator: {
         chainId: deployment.coordinator.chainId,
         address: deployment.coordinator.address,
+        ...(deployment.coordinator.automator
+          ? { automator: deployment.coordinator.automator }
+          : {}),
         mandates: deployment.coordinator.mandates,
         system: deployment.coordinator.system,
         startBlock: deployment.coordinator.startBlock,
@@ -159,9 +164,8 @@ function buildHostedApp(): Express {
     }
   });
 
-  const agentDiscovery = express();
-  mountAgentDiscovery(agentDiscovery, deployment, clients);
-  v02.use(agentDiscovery);
+  const agent = express();
+  mountAgentDiscovery(agent, deployment, clients);
 
   if (dbUrl) {
     const store = new PostgresMerchantStore(dbUrl);
@@ -228,6 +232,17 @@ function buildHostedApp(): Express {
       ? facilitatorBase
       : new URL('/facilitator', facilitatorBase).href.replace(/\/$/, '');
 
+    mountAgentApi(agent, {
+      deployment,
+      clients,
+      setupStore: store,
+      preferenceStore: store.preferenceStore(),
+      facilitatorUrl,
+      dynamicKey: process.env.POOLED_PERMISSIONLESS_FACILITATOR_KEY,
+      acceptance,
+    });
+    v02.use(agent);
+
     v02.use(
       pooledMerchantApp({
         acceptance,
@@ -239,6 +254,10 @@ function buildHostedApp(): Express {
       }),
     );
   } else {
+    agent.use('/treasury-setups', (_req, res) => {
+      res.status(503).json({ error: 'database_not_configured', ready: false });
+    });
+    v02.use(agent);
     v02.use('/merchants', (_req, res) => {
       res.status(503).json({ error: 'database_not_configured', ready: false });
     });

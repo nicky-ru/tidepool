@@ -1,6 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import type { DatabaseSync } from 'node:sqlite';
 import type { Express, Request, Response } from 'express';
 import {
   decodePaymentSignatureHeader,
@@ -41,7 +40,8 @@ import {
   FacilitatorGateway,
   type RecoverableFacilitatorClient,
 } from './gateway.js';
-import type { SqliteResourceStore } from './store.js';
+import type { AgentPreferenceStore } from './agent-preferences.js';
+import type { AgentSetupStore, StoredJob } from './agent-store.js';
 
 class CheckoutError extends Error {
   constructor(
@@ -63,20 +63,9 @@ function handle(run: (req: Request, res: Response) => Promise<void>) {
   };
 }
 
-interface StoredJob {
-  quote: string;
-  plan: string;
-  token: string;
-  payment_key: string | null;
-  payment_signature: string | null;
-  receipt: string | null;
-  action: string | null;
-  version: number;
-}
-
 interface SetupDependencies {
   deploymentId: Hex;
-  db: DatabaseSync;
+  store: AgentSetupStore;
   actions: Pick<AgentActions, 'prepare' | 'next' | 'confirm'> & {
     status?: (plan: AgentPlan) => Promise<unknown>;
   };
@@ -90,29 +79,14 @@ export function mountSetupRoutes(
   app: Express,
   dependencies: SetupDependencies,
 ) {
-  const { db, actions, deploymentId, fee, gateway } = dependencies;
+  const { store, actions, deploymentId, fee, gateway } = dependencies;
   const now = dependencies.now ?? (() => Math.floor(Date.now() / 1000));
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS agent_setups(
-      id TEXT PRIMARY KEY, deployment TEXT NOT NULL, quote TEXT NOT NULL,
-      plan TEXT NOT NULL, token TEXT NOT NULL, payment_key TEXT UNIQUE,
-      payment_signature TEXT, receipt TEXT, action TEXT, version INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE TABLE IF NOT EXISTS agent_setup_steps(
-      job TEXT NOT NULL, step TEXT NOT NULL, evidence TEXT NOT NULL,
-      chain_receipt TEXT UNIQUE, PRIMARY KEY(job,step)
-    );
-    CREATE INDEX IF NOT EXISTS agent_setup_receipt_scope ON agent_setups(
-      deployment, json_extract(quote, '$.fee.extra.merchantId')
-    ) WHERE receipt IS NOT NULL AND json_valid(quote);`);
-  function load(id: unknown): StoredJob {
+  async function load(id: unknown): Promise<StoredJob> {
     if (typeof id !== 'string' || !isHash(id))
       throw new CheckoutError(404, 'unknown_setup');
-    const row = db
-      .prepare('SELECT * FROM agent_setups WHERE id=? AND deployment=?')
-      .get(id, deploymentId);
+    const row = await store.loadJob(id, deploymentId);
     if (!row) throw new CheckoutError(404, 'unknown_setup');
-    return row as unknown as StoredJob;
+    return row;
   }
   app.post(
     '/treasury-setups/preview',
@@ -126,15 +100,13 @@ export function mountSetupRoutes(
         fee: await fee(),
       };
       const quote: SetupQuote = { ...fields, id: setupQuoteId(fields, plan) };
-      db.prepare(
-        'INSERT INTO agent_setups(id,deployment,quote,plan,token) VALUES(?,?,?,?,?)',
-      ).run(
-        quote.id,
+      await store.createJob({
+        id: quote.id,
         deploymentId,
-        JSON.stringify(quote),
-        JSON.stringify(plan),
-        randomBytes(32).toString('hex'),
-      );
+        quote: JSON.stringify(quote),
+        plan: JSON.stringify(plan),
+        token: randomBytes(32).toString('hex'),
+      });
       res.json({ quote, plan });
     }),
   );
@@ -143,7 +115,7 @@ export function mountSetupRoutes(
     '/treasury-setups',
     handle(async (req, res) => {
       const id = req.body?.quoteId;
-      let row = load(id);
+      let row = await load(id);
       const quote = JSON.parse(row.quote) as SetupQuote;
       const requirements = quote.fee;
       const header = req.get('PAYMENT-SIGNATURE');
@@ -222,16 +194,14 @@ export function mountSetupRoutes(
           throw new CheckoutError(409, 'quote_expired');
         const checked = await gateway.verify(payload, requirements);
         if (checked.isValid) {
-          db.prepare(
-            'UPDATE OR IGNORE agent_setups SET payment_key=?, payment_signature=? WHERE id=? AND payment_key IS NULL',
-          ).run(key, signature, id);
-        } else if (!load(id).payment_key) {
+          await store.bindPayment(id, key, signature);
+        } else if (!(await load(id)).payment_key) {
           // A concurrent identical checkout may have consumed the USDC nonce
           // between reading the quote and verifying. Recover its record below.
           throw new CheckoutError(402, 'invalid_payment_authorization');
         }
       }
-      row = load(id);
+      row = await load(id);
       if (row.payment_key !== key || row.payment_signature !== signature)
         throw new CheckoutError(409, 'payment_already_bound');
       let receipt = row.receipt
@@ -254,9 +224,7 @@ export function mountSetupRoutes(
             409,
             'payment_unconfirmed_retry_identical_authorization',
           );
-        db.prepare(
-          'UPDATE agent_setups SET receipt=? WHERE id=? AND receipt IS NULL',
-        ).run(JSON.stringify(receipt), id);
+        await store.saveReceipt(id, JSON.stringify(receipt));
       }
       res
         .set('PAYMENT-RESPONSE', encodePaymentResponseHeader(receipt))
@@ -264,8 +232,8 @@ export function mountSetupRoutes(
     }),
   );
 
-  function requireJob(req: Request) {
-    const row = load(req.params.id);
+  async function requireJob(req: Request) {
+    const row = await load(req.params.id);
     const provided = Buffer.from(req.get('authorization') ?? '');
     const expected = Buffer.from('Bearer ' + row.token);
     if (
@@ -278,7 +246,7 @@ export function mountSetupRoutes(
   }
   async function progress(id: string) {
     for (;;) {
-      const row = load(id);
+      const row = await load(id);
       const quote = JSON.parse(row.quote) as SetupQuote;
       const plan = JSON.parse(row.plan) as AgentPlan;
       if (row.action)
@@ -290,13 +258,7 @@ export function mountSetupRoutes(
           status: await actions.status?.(plan),
         };
       const action = await actions.next(plan);
-      if (
-        db
-          .prepare(
-            'UPDATE agent_setups SET action=? WHERE id=? AND version=? AND action IS NULL',
-          )
-          .run(JSON.stringify(action), id, row.version).changes
-      )
+      if (await store.setActionIfEmpty(id, row.version, JSON.stringify(action)))
         return {
           jobId: id,
           quote,
@@ -309,14 +271,14 @@ export function mountSetupRoutes(
   app.get(
     '/treasury-setups/:id',
     handle(async (req, res) => {
-      requireJob(req);
+      await requireJob(req);
       res.json(await progress(String(req.params.id)));
     }),
   );
   app.post(
     '/treasury-setups/:id/steps/:stepId',
     handle(async (req, res) => {
-      const row = requireJob(req),
+      const row = await requireJob(req),
         id = String(req.params.id),
         step = String(req.params.stepId);
       const hash = req.body?.hash,
@@ -329,15 +291,9 @@ export function mountSetupRoutes(
       )
         throw new CheckoutError(400, 'invalid_step_evidence');
       const evidence = String(hash ?? signature).toLowerCase();
-      const previous = () =>
-        db
-          .prepare(
-            'SELECT evidence FROM agent_setup_steps WHERE job=? AND step=?',
-          )
-          .get(id, step);
-      const old = previous();
+      const old = await store.getStepEvidence(id, step);
       if (old) {
-        if (old.evidence !== evidence)
+        if (old !== evidence)
           throw new CheckoutError(409, 'step_evidence_conflict');
         res.json(await progress(id));
         return;
@@ -358,48 +314,47 @@ export function mountSetupRoutes(
         action,
         req.body,
       );
-      db.exec('BEGIN IMMEDIATE');
-      try {
-        const existing = previous();
-        if (existing && existing.evidence !== evidence)
-          throw new CheckoutError(409, 'step_evidence_conflict');
-        if (!existing) {
-          const inserted = db
-            .prepare(
-              'INSERT OR IGNORE INTO agent_setup_steps(job,step,evidence,chain_receipt) VALUES(?,?,?,?)',
-            )
-            .run(id, step, evidence, chainReceipt);
-          if (!inserted.changes)
-            throw new CheckoutError(409, 'receipt_already_claimed');
-          const locked = db
-            .prepare(
-              'UPDATE agent_setups SET plan=?,action=NULL,version=version+1 WHERE id=? AND version=?',
-            )
-            .run(JSON.stringify(updated), id, row.version);
-          if (!locked.changes) throw new CheckoutError(409, 'job_changed');
-        }
-        db.exec('COMMIT');
-      } catch (error) {
-        db.exec('ROLLBACK');
-        throw error;
-      }
+      const outcome = await store.commitStep({
+        jobId: id,
+        step,
+        evidence,
+        chainReceipt,
+        updatedPlan: JSON.stringify(updated),
+        expectedVersion: row.version,
+      });
+      if (outcome === 'conflict_evidence')
+        throw new CheckoutError(409, 'step_evidence_conflict');
+      if (outcome === 'receipt_already_claimed')
+        throw new CheckoutError(409, 'receipt_already_claimed');
+      if (outcome === 'job_changed')
+        throw new CheckoutError(409, 'job_changed');
       res.json(await progress(id));
     }),
   );
 }
 
-export function mountAgentApi(
-  app: Express,
-  deployment: PooledDeployment,
-  clients: ReadonlyMap<number, PublicClient>,
-  store: SqliteResourceStore,
-  facilitatorUrl: string,
-  dynamicKey: string | undefined,
-  acceptance: PooledAcceptance,
-) {
+export interface AgentApiOptions {
+  deployment: PooledDeployment;
+  clients: ReadonlyMap<number, PublicClient>;
+  setupStore: AgentSetupStore;
+  preferenceStore: AgentPreferenceStore;
+  facilitatorUrl: string;
+  dynamicKey: string | undefined;
+  acceptance: PooledAcceptance;
+}
+
+export function mountAgentApi(app: Express, options: AgentApiOptions) {
+  const {
+    deployment,
+    clients,
+    setupStore,
+    preferenceStore,
+    facilitatorUrl,
+    dynamicKey,
+    acceptance,
+  } = options;
   const owner = process.env.AGENT_SERVICE_OWNER;
-  const dir = process.env.POOLED_ENDPOINT_DIRECTORY;
-  if (!owner || !dynamicKey || !dir) {
+  if (!owner || !dynamicKey) {
     app.use('/treasury-setups', (_req, res) => {
       res.status(503).json({ error: 'setup_service_unconfigured' });
     });
@@ -410,13 +365,11 @@ export function mountAgentApi(
     getAddress(owner),
   );
   const network =
-    deployment.release === 'pooled-testnet-002'
-      ? 'eip155:84532'
-      : 'eip155:31337';
+    deployment.release === 'local-v02-001' ? 'eip155:31337' : 'eip155:84532';
   mountSetupRoutes(app, {
     deploymentId: deployment.deploymentId,
-    db: store.db,
-    actions: new AgentActions(deployment, clients, dir),
+    store: setupStore,
+    actions: new AgentActions(deployment, clients, preferenceStore),
     gateway: new FacilitatorGateway(
       facilitatorUrl,
       pooledFacilitatorCredential(

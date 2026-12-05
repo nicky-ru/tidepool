@@ -21,8 +21,8 @@ import {
 } from 'viem';
 import {
   agentPreferenceMessage,
-  publishAgentPreference,
-  readAgentPreference,
+  FileAgentPreferenceStore,
+  type AgentPreferenceStore,
 } from './agent-preferences.js';
 import type { SourceRule } from './pooled-policy.js';
 import { agentJobStatus } from './agent-status.js';
@@ -162,14 +162,20 @@ function transaction(
 }
 
 export class AgentActions {
+  readonly preferences: AgentPreferenceStore;
   status(plan: AgentPlan) {
     return agentJobStatus(plan, this.deployment, this.clients);
   }
   constructor(
     readonly deployment: PooledDeployment,
     readonly clients: ReadonlyMap<number, PublicClient>,
-    readonly endpointDirectory: string,
-  ) {}
+    preferences: string | AgentPreferenceStore,
+  ) {
+    this.preferences =
+      typeof preferences === 'string'
+        ? new FileAgentPreferenceStore(preferences)
+        : preferences;
+  }
 
   private client(chainId: number) {
     const client = this.clients.get(chainId);
@@ -369,8 +375,7 @@ export class AgentActions {
       plan.expiresAt = active.expiresAt.toString();
       plan.policyRevision = state.revision.toString();
       plan.preferencesPublished = Boolean(
-        await readAgentPreference(
-          this.endpointDirectory,
+        await this.preferences.read(
           this.deployment,
           derivedPooledMerchant(deploymentId, request.owner),
           state.revision,
@@ -489,11 +494,7 @@ export class AgentActions {
       if (agentPreferenceMessage(pref) !== action.message)
         conflict('Stale preference signature request');
       try {
-        await publishAgentPreference(
-          this.endpointDirectory,
-          pref,
-          proof.signature,
-        );
+        await this.preferences.publish(pref, proof.signature);
       } catch (error) {
         if (
           error instanceof Error &&

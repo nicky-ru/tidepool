@@ -1,6 +1,8 @@
 import express from 'express';
 import { mountAgentApi } from './agent-api.js';
 import { mountAgentDiscovery } from './agent-discovery.js';
+import { FileAgentPreferenceStore } from './agent-preferences.js';
+import { SqliteAgentSetupStore } from './agent-store.js';
 import { readFile } from 'node:fs/promises';
 import {
   acceptanceRevisionJournal,
@@ -32,15 +34,22 @@ const app = pooledMerchantApp({
 });
 const agent = express();
 mountAgentDiscovery(agent, deployment, clients);
-mountAgentApi(
-  agent,
-  deployment,
-  clients,
-  store,
-  facilitatorUrl,
-  dynamicKey,
-  acceptance,
-);
+const endpointDir = process.env.POOLED_ENDPOINT_DIRECTORY;
+if (endpointDir) {
+  mountAgentApi(agent, {
+    deployment,
+    clients,
+    setupStore: new SqliteAgentSetupStore(store.db),
+    preferenceStore: new FileAgentPreferenceStore(endpointDir),
+    facilitatorUrl,
+    dynamicKey,
+    acceptance,
+  });
+} else {
+  agent.use('/treasury-setups', (_req, res) => {
+    res.status(503).json({ error: 'setup_service_unconfigured' });
+  });
+}
 app.use('/api/v02', agent);
 const closeEndpoints = mountPooledEndpoints(
   app,

@@ -6,9 +6,26 @@ import type {
 } from '@x402/core/types';
 import {
   merchantEndpointMessage,
+  type PooledDeployment,
+  type PooledMerchant,
   type SignedMerchantEndpoint,
 } from '@reactive402/shared/pooled';
 import type { Hex } from 'viem';
+import {
+  validateAgentPreferenceRecord,
+  verifyAgentPreferenceSignature,
+  type AgentPreference,
+  type AgentPreferenceStore,
+  type SignedAgentPreferenceRecord,
+  type ValidatedAgentPreference,
+} from './agent-preferences.js';
+import type {
+  AgentSetupStore,
+  CommitAgentSetupStep,
+  CreateAgentSetupJob,
+  StepCommitResult,
+  StoredJob,
+} from './agent-store.js';
 import type {
   MerchantPaymentReceipt,
   MerchantReceiptStore,
@@ -16,13 +33,37 @@ import type {
 } from './store.js';
 
 const reportService = 'Merchant treasury report';
+const setupService = 'Tidepool treasury setup';
 
-export class PostgresMerchantStore implements MerchantReceiptStore {
-  private readonly pool: Pool;
+export interface PgClientLike {
+  query<T = Record<string, unknown>>(
+    text: string,
+    values?: unknown[],
+  ): Promise<{ rows: T[]; rowCount: number | null }>;
+  release(): void;
+}
+
+export interface PgPoolLike {
+  query<T = Record<string, unknown>>(
+    text: string,
+    values?: unknown[],
+  ): Promise<{ rows: T[]; rowCount: number | null }>;
+  connect(): Promise<PgClientLike>;
+}
+
+export class PostgresMerchantStore
+  implements MerchantReceiptStore, AgentSetupStore
+{
+  private readonly pool: PgPoolLike;
   private ready: Promise<void> | undefined;
 
-  constructor(connectionString: string) {
-    this.pool = new Pool({ connectionString });
+  constructor(connectionStringOrPool: string | PgPoolLike) {
+    this.pool =
+      typeof connectionStringOrPool === 'string'
+        ? (new Pool({
+            connectionString: connectionStringOrPool,
+          }) as unknown as PgPoolLike)
+        : connectionStringOrPool;
   }
 
   private async ensureSchema() {
@@ -50,6 +91,32 @@ export class PostgresMerchantStore implements MerchantReceiptStore {
           scope TEXT PRIMARY KEY,
           revision BIGINT NOT NULL,
           digest TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS agent_setups (
+          id TEXT PRIMARY KEY,
+          deployment TEXT NOT NULL,
+          quote TEXT NOT NULL,
+          plan TEXT NOT NULL,
+          token TEXT NOT NULL,
+          payment_key TEXT UNIQUE,
+          payment_signature TEXT,
+          receipt TEXT,
+          action TEXT,
+          version INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS agent_setup_steps (
+          job TEXT NOT NULL,
+          step TEXT NOT NULL,
+          evidence TEXT NOT NULL,
+          chain_receipt TEXT UNIQUE,
+          PRIMARY KEY (job, step)
+        );
+        CREATE TABLE IF NOT EXISTS agent_preferences (
+          deployment_id TEXT NOT NULL,
+          merchant_id TEXT NOT NULL,
+          policy_revision TEXT NOT NULL,
+          record TEXT NOT NULL,
+          PRIMARY KEY (deployment_id, merchant_id, policy_revision)
         );
       `);
     })().catch((error) => {
@@ -144,18 +211,31 @@ export class PostgresMerchantStore implements MerchantReceiptStore {
       body: string;
       requirements: string;
       receipt: string;
+      recorded_ms: string;
     }>(
-      `SELECT r.body, r.requirements, p.receipt
+      `SELECT r.body, r.requirements, p.receipt, p.recorded_ms::text AS recorded_ms
        FROM resources r
        JOIN resource_receipts p ON p.id = r.id
        WHERE r.settled = TRUE
        ORDER BY p.recorded_ms DESC
        LIMIT 200`,
     );
-    const receipts: MerchantPaymentReceipt[] = [];
-    const seen = new Set<string>();
-    const targetNetwork = detail ? `eip155:${detail.chainId}` : undefined;
-    const targetHash = detail?.hash.toLowerCase();
+    const { rows: setupRows } = await this.pool.query<{
+      quote: string;
+      receipt: string;
+    }>(
+      `SELECT quote, receipt
+       FROM agent_setups
+       WHERE deployment = $1 AND receipt IS NOT NULL
+       LIMIT 200`,
+      [deploymentId],
+    );
+    const candidates: Array<{
+      service: typeof reportService | typeof setupService;
+      observedMs: number;
+      requirements: { network?: string; payTo?: string; amount?: string };
+      receipt: { success?: boolean; network?: string; transaction?: string };
+    }> = [];
     for (const row of rows) {
       let body: {
         schema?: string;
@@ -182,7 +262,67 @@ export class PostgresMerchantStore implements MerchantReceiptStore {
       if (
         body.schema !== 'reactive402.merchant-report.v2' ||
         body.deploymentId !== deploymentId ||
-        body.merchantId?.toLowerCase() !== merchantId.toLowerCase() ||
+        body.merchantId?.toLowerCase() !== merchantId.toLowerCase()
+      )
+        continue;
+      candidates.push({
+        service: reportService,
+        observedMs: Number(row.recorded_ms) || 0,
+        requirements,
+        receipt,
+      });
+    }
+    for (const row of setupRows) {
+      let quote: {
+        deploymentId?: string;
+        expiresAt?: number;
+        fee?: {
+          network?: string;
+          payTo?: string;
+          amount?: string;
+          extra?: {
+            deploymentId?: string;
+            merchantId?: string;
+            endpointId?: string;
+          };
+        };
+      };
+      let receipt: {
+        success?: boolean;
+        network?: string;
+        transaction?: string;
+      };
+      try {
+        quote = JSON.parse(row.quote) as typeof quote;
+        receipt = JSON.parse(row.receipt) as typeof receipt;
+      } catch {
+        continue;
+      }
+      if (
+        quote.deploymentId !== deploymentId ||
+        quote.fee?.extra?.deploymentId !== deploymentId ||
+        quote.fee?.extra?.merchantId?.toLowerCase() !==
+          merchantId.toLowerCase() ||
+        quote.fee?.extra?.endpointId !== 'treasury-setup'
+      )
+        continue;
+      candidates.push({
+        service: setupService,
+        observedMs:
+          typeof quote.expiresAt === 'number'
+            ? (quote.expiresAt - 300) * 1000
+            : 0,
+        requirements: quote.fee,
+        receipt,
+      });
+    }
+    candidates.sort((a, b) => b.observedMs - a.observedMs);
+    const receipts: MerchantPaymentReceipt[] = [];
+    const seen = new Set<string>();
+    const targetNetwork = detail ? `eip155:${detail.chainId}` : undefined;
+    const targetHash = detail?.hash.toLowerCase();
+    for (const { service, requirements, receipt } of candidates) {
+      if (
         receipt.success !== true ||
         typeof receipt.network !== 'string' ||
         receipt.network !== requirements.network
@@ -210,7 +350,7 @@ export class PostgresMerchantStore implements MerchantReceiptStore {
       if (!Number.isSafeInteger(chainId) || seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
       receipts.push({
-        service: reportService,
+        service,
         chainId,
         transactionHash: hash as MerchantPaymentReceipt['transactionHash'],
         vault: requirements.payTo as MerchantPaymentReceipt['vault'],
@@ -327,5 +467,179 @@ export class PostgresMerchantStore implements MerchantReceiptStore {
     } finally {
       client.release();
     }
+  }
+
+  async loadJob(id: string, deploymentId: string): Promise<StoredJob | null> {
+    await this.ensureSchema();
+    const { rows } = await this.pool.query<StoredJob>(
+      `SELECT quote, plan, token, payment_key, payment_signature, receipt, action, version
+       FROM agent_setups
+       WHERE id = $1 AND deployment = $2`,
+      [id, deploymentId],
+    );
+    const row = rows[0];
+    return row ? { ...row, version: Number(row.version) } : null;
+  }
+
+  async createJob(params: CreateAgentSetupJob): Promise<void> {
+    await this.ensureSchema();
+    await this.pool.query(
+      `INSERT INTO agent_setups (id, deployment, quote, plan, token)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [params.id, params.deploymentId, params.quote, params.plan, params.token],
+    );
+  }
+
+  async bindPayment(id: string, key: string, signature: string): Promise<void> {
+    await this.ensureSchema();
+    try {
+      await this.pool.query(
+        `UPDATE agent_setups
+         SET payment_key = $1, payment_signature = $2
+         WHERE id = $3 AND payment_key IS NULL`,
+        [key, signature, id],
+      );
+    } catch (error) {
+      // Unique constraint violation on payment_key mirrors SQLite UPDATE OR IGNORE;
+      // the caller reloads the job and returns 409 payment_already_bound.
+      if ((error as { code?: string })?.code === '23505') return;
+      throw error;
+    }
+  }
+
+  async saveReceipt(id: string, receipt: string): Promise<void> {
+    await this.ensureSchema();
+    await this.pool.query(
+      `UPDATE agent_setups
+       SET receipt = $1
+       WHERE id = $2 AND receipt IS NULL`,
+      [receipt, id],
+    );
+  }
+
+  async setActionIfEmpty(
+    id: string,
+    version: number,
+    action: string,
+  ): Promise<boolean> {
+    await this.ensureSchema();
+    const result = await this.pool.query(
+      `UPDATE agent_setups
+       SET action = $1
+       WHERE id = $2 AND version = $3 AND action IS NULL`,
+      [action, id, version],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async getStepEvidence(jobId: string, step: string): Promise<string | null> {
+    await this.ensureSchema();
+    const { rows } = await this.pool.query<{ evidence: string }>(
+      'SELECT evidence FROM agent_setup_steps WHERE job = $1 AND step = $2',
+      [jobId, step],
+    );
+    return rows[0]?.evidence ?? null;
+  }
+
+  async commitStep(params: CommitAgentSetupStep): Promise<StepCommitResult> {
+    await this.ensureSchema();
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        'SELECT version FROM agent_setups WHERE id = $1 FOR UPDATE',
+        [params.jobId],
+      );
+      const { rows: existingRows } = await client.query<{ evidence: string }>(
+        'SELECT evidence FROM agent_setup_steps WHERE job = $1 AND step = $2',
+        [params.jobId, params.step],
+      );
+      const existing = existingRows[0];
+      if (existing) {
+        if (existing.evidence !== params.evidence) {
+          await client.query('ROLLBACK');
+          return 'conflict_evidence';
+        }
+        await client.query('COMMIT');
+        return 'idempotent';
+      }
+      const inserted = await client.query(
+        `INSERT INTO agent_setup_steps (job, step, evidence, chain_receipt)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT DO NOTHING`,
+        [params.jobId, params.step, params.evidence, params.chainReceipt],
+      );
+      if ((inserted.rowCount ?? 0) === 0) {
+        await client.query('ROLLBACK');
+        return 'receipt_already_claimed';
+      }
+      const locked = await client.query(
+        `UPDATE agent_setups
+         SET plan = $1, action = NULL, version = version + 1
+         WHERE id = $2 AND version = $3`,
+        [params.updatedPlan, params.jobId, params.expectedVersion],
+      );
+      if ((locked.rowCount ?? 0) === 0) {
+        await client.query('ROLLBACK');
+        return 'job_changed';
+      }
+      await client.query('COMMIT');
+      return 'committed';
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  preferenceStore(): AgentPreferenceStore {
+    return {
+      publish: async (
+        document: AgentPreference,
+        signature: Hex,
+      ): Promise<void> => {
+        await verifyAgentPreferenceSignature(document, signature);
+        await this.ensureSchema();
+        await this.pool.query(
+          `INSERT INTO agent_preferences (deployment_id, merchant_id, policy_revision, record)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (deployment_id, merchant_id, policy_revision) DO UPDATE
+           SET record = EXCLUDED.record`,
+          [
+            document.deploymentId.toLowerCase(),
+            document.merchantId.toLowerCase(),
+            document.policyRevision,
+            JSON.stringify({ document, signature }),
+          ],
+        );
+      },
+      read: async (
+        deployment: PooledDeployment,
+        merchant: PooledMerchant,
+        revision: bigint,
+        now: bigint,
+      ): Promise<ValidatedAgentPreference | null> => {
+        await this.ensureSchema();
+        const { rows } = await this.pool.query<{ record: string }>(
+          `SELECT record FROM agent_preferences
+           WHERE deployment_id = $1 AND merchant_id = $2 AND policy_revision = $3`,
+          [
+            deployment.deploymentId.toLowerCase(),
+            merchant.merchantId.toLowerCase(),
+            revision.toString(),
+          ],
+        );
+        const row = rows[0];
+        if (!row) return null;
+        return validateAgentPreferenceRecord(
+          JSON.parse(row.record) as SignedAgentPreferenceRecord,
+          deployment,
+          merchant,
+          revision,
+          now,
+        );
+      },
+    };
   }
 }
