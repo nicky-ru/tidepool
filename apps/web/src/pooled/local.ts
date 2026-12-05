@@ -124,7 +124,7 @@ export async function pooledLogs<Event>(
   }
   if (next > tip.number) return events;
   while (next <= tip.number) {
-    const pageSize = logRanges.get(chainId) ?? 1_000n;
+    const pageSize = logRanges.get(chainId) ?? 10_000n;
     const end =
       next + pageSize - 1n < tip.number ? next + pageSize - 1n : tip.number;
     try {

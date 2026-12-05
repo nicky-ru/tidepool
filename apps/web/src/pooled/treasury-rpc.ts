@@ -139,7 +139,7 @@ export async function readTreasuryView(
           strict: true,
         }),
       coordBlock,
-    ),
+    ).catch(() => []),
     pooledLogs(
       d,
       d.coordinator.chainId,
@@ -154,7 +154,7 @@ export async function readTreasuryView(
           strict: true,
         }),
       coordBlock,
-    ),
+    ).catch(() => []),
     d.coordinator.automator
       ? coordClient.readContract({
           abi: A,
@@ -261,7 +261,7 @@ export async function readTreasuryView(
             strict: true,
           }),
         block,
-      ),
+      ).catch(() => []),
       pooledLogs(
         d,
         route.chainId,
@@ -276,7 +276,7 @@ export async function readTreasuryView(
             strict: true,
           }),
         block,
-      ),
+      ).catch(() => []),
     ]);
 
     feeReserves.push({
