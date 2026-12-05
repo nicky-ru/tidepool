@@ -22,3 +22,4 @@ packages/contracts/ignition/deployments/testnet-001/*
 .DS_Store
 
 .vercel/
+swarm-*.json

@@ -29,7 +29,7 @@ import {
   type PublicClient,
 } from 'viem';
 
-interface ExpectedPayment {
+export interface ExpectedPayment {
   asset: Address;
   payTo: Address;
   maximum: bigint;
