@@ -303,6 +303,7 @@ type BucketItem = {
   reserved: string | null;
   held?: string | null;
   floor?: string;
+  loading?: boolean;
   status: string;
   observation: PooledObservation | null;
 };
@@ -386,7 +387,9 @@ export function Buckets({
                     style={{ bottom: percent(BigInt(item.floor), scale) }}
                   />
                 )}
-                {item.free === null && <div className="p02-unknown">?</div>}
+                {item.free === null && (
+                  <div className="p02-unknown">{item.loading ? '…' : '?'}</div>
+                )}
               </div>
             </div>
             <dl
@@ -398,14 +401,14 @@ export function Buckets({
                   <i className="p02-key-free" />
                   Free
                 </dt>
-                <dd>{usd(item.free)}</dd>
+                <dd>{item.loading ? 'Loading…' : usd(item.free)}</dd>
               </div>
               <div>
                 <dt>
                   <i className="p02-key-reserved" />
                   Reserved
                 </dt>
-                <dd>{usd(item.reserved)}</dd>
+                <dd>{item.loading ? 'Loading…' : usd(item.reserved)}</dd>
               </div>
               {item.floor !== undefined && (
                 <div>
@@ -413,13 +416,13 @@ export function Buckets({
                     <i className="p02-key-floor" />
                     Source floor
                   </dt>
-                  <dd>{usd(item.floor)}</dd>
+                  <dd>{item.loading ? 'Loading…' : usd(item.floor)}</dd>
                 </div>
               )}
               {item.held !== undefined && (
                 <div>
                   <dt>Exit claims</dt>
-                  <dd>{usd(item.held)}</dd>
+                  <dd>{item.loading ? 'Loading…' : usd(item.held)}</dd>
                 </div>
               )}
             </dl>

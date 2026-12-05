@@ -131,20 +131,32 @@ export function Pools({ deployment }: PoolContext) {
                 )}
               </div>
             </th>
-            {reads.map(({ chainId, value, error }) => (
-              <td key={chainId} aria-label={`${chainName(chainId)} inventory`}>
-                <strong>{usd(error ? undefined : value?.free)}</strong>{' '}
-                available
-                <small>
-                  {usd(error ? undefined : value?.reserved)} reserved
-                </small>
-                {value && (
+            {reads.map(({ chainId, value, error }) => {
+              const loading = !value && !error;
+              return (
+                <td
+                  key={chainId}
+                  aria-label={`${chainName(chainId)} inventory`}
+                >
+                  <strong>
+                    {loading
+                      ? 'Loading…'
+                      : usd(error ? undefined : value?.free)}
+                  </strong>
+                  {!loading && ' available'}
                   <small>
-                    {error ? 'Last read' : 'Observed'} {when(value.timestamp)}
+                    {loading
+                      ? 'Reading inventory…'
+                      : `${usd(error ? undefined : value?.reserved)} reserved`}
                   </small>
-                )}
-              </td>
-            ))}
+                  {value && (
+                    <small>
+                      {error ? 'Last read' : 'Observed'} {when(value.timestamp)}
+                    </small>
+                  )}
+                </td>
+              );
+            })}
           </tr>
         </tbody>
       </table>
@@ -161,6 +173,7 @@ export function PoolDetail(context: PoolContext) {
     free: !error && value ? value.free.toString() : null,
     reserved: !error && value ? value.reserved.toString() : null,
     held: !error && value ? value.priorClaims.toString() : null,
+    loading: !error && !value,
     status: error
       ? 'Read unavailable'
       : !value

@@ -476,7 +476,13 @@ function Merchant(
             {knownVaults.map(({ chainId, binding }) => (
               <li key={chainId}>
                 <ChainTag id={chainId} />
-                <span>{usd(binding?.free)} available</span>
+                <span>
+                  {binding
+                    ? `${usd(binding.free)} available`
+                    : vaults.error
+                      ? 'Unknown available'
+                      : 'Loading…'}
+                </span>
                 <a
                   className="p02-inline-link"
                   href={`/treasury/vaults/${chainId}`}
@@ -1041,11 +1047,13 @@ function Policy({
       <dl className="p02-summary">
         <div>
           <dt>Mode</dt>
-          <dd>{policy?.mode ?? 'Unknown'}</dd>
+          <dd>{policy?.mode ?? (settingsError ? 'Unknown' : 'Loading…')}</dd>
         </div>
         <div>
           <dt>Mandate revision</dt>
-          <dd>{policy?.revision ?? 'Unknown'}</dd>
+          <dd>
+            {policy?.revision ?? (settingsError ? 'Unknown' : 'Loading…')}
+          </dd>
         </div>
       </dl>
       {policy?.sources.map((rule) => (
