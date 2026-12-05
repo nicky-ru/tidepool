@@ -57,7 +57,6 @@ import {
   type PolicyTerms,
   type PolicyRouteDraft,
 } from './treasury-data.js';
-import { readTreasuryView } from './treasury-rpc.js';
 import {
   ChainTag,
   Chip,
@@ -888,12 +887,7 @@ function Policy({
     setReview(undefined);
   }
   async function live() {
-    const [freshView, binding] = await Promise.all([
-      readTreasuryView(d).catch(() => undefined),
-      requireMerchant(d, merchant, account),
-    ]);
-    if (freshView && freshView.deploymentId !== d.deploymentId)
-      throw new Error('Live treasury deployment changed.');
+    const binding = await requireMerchant(d, merchant, account);
     const revision = await binding.coord.readContract({
       ...mandates(d),
       functionName: 'revision',
@@ -901,8 +895,7 @@ function Policy({
     });
     return {
       ...binding,
-      freshView:
-        freshView && fresh(freshView, undefined) ? freshView : undefined,
+      freshView: undefined as PoolContext['view'],
       revision,
     };
   }
