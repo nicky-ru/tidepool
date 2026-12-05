@@ -15,14 +15,7 @@ import {
   type PooledSourceRuleView,
   type PooledTreasuryView,
 } from '@reactive402/shared/pooled';
-import {
-  erc20Abi,
-  getAbiItem,
-  zeroAddress,
-  zeroHash,
-  type Address,
-  type Hex,
-} from 'viem';
+import { erc20Abi, getAbiItem, zeroAddress, zeroHash, type Hex } from 'viem';
 import { client, pooledLogs } from './local.js';
 
 const C = pooledAbis.PooledCoordinator;
@@ -38,14 +31,14 @@ const policyUpdatedEvent = getAbiItem({ abi: M, name: 'PolicyUpdated' });
 const sourceAllocatedEvent = getAbiItem({ abi: R, name: 'SourceAllocated' });
 const feeCollectedEvent = getAbiItem({ abi: V, name: 'FeeCollected' });
 
-const decisions = ['none', 'commit', 'cancel'] as const;
+const decisions = ['NONE', 'COMMIT', 'CANCEL'] as const;
 const legStates = [
-  'unknown',
-  'prepared',
-  'rejected',
-  'cancelled',
-  'committed_unpaid',
-  'paid',
+  'UNKNOWN',
+  'PREPARED',
+  'REJECTED',
+  'CANCELLED',
+  'COMMITTED_UNPAID',
+  'PAID',
 ] as const;
 const directions = ['scarce', 'neutral', 'excess'] as const;
 
@@ -197,7 +190,12 @@ export async function readTreasuryView(
   for (const route of d.routes) {
     const rpc = client(route.chainId);
     const block = await rpc.getBlock();
-    const readObs = obs(route.chainId, block.number, block.hash, block.timestamp);
+    const readObs = obs(
+      route.chainId,
+      block.number,
+      block.hash,
+      block.timestamp,
+    );
     const pv = { abi: V, address: route.poolVault } as const;
     const [
       routerFunding,
@@ -465,18 +463,18 @@ export async function readTreasuryView(
           functionName: 'matchStatus',
           args: [matchId],
         });
-      const decision = decisions[decisionIdx] ?? 'none';
-      const source = legStates[srcIdx] ?? 'unknown';
-      const destination = legStates[dstIdx] ?? 'unknown';
+      const decision = decisions[decisionIdx] ?? 'NONE';
+      const source = legStates[srcIdx] ?? 'UNKNOWN';
+      const destination = legStates[dstIdx] ?? 'UNKNOWN';
       const status = terminal
-        ? decision === 'commit'
-          ? 'finalized'
-          : 'cancelled'
-        : decision === 'commit'
-          ? 'committing'
-          : decision === 'cancel'
-            ? 'cancelling'
-            : 'preparing';
+        ? decision === 'COMMIT'
+          ? 'COMPLETED'
+          : 'CANCELLED'
+        : decision === 'COMMIT'
+          ? 'COMMITTED'
+          : decision === 'CANCEL'
+            ? 'CANCELLING'
+            : 'PREPARING';
       return {
         matchId,
         terms: {
@@ -556,13 +554,18 @@ export async function readTreasuryView(
     functionName: 'activeMatch',
     args: [d.pool.poolId],
   });
+  const unfundedReserve = feeReserves.some(
+    (r) => BigInt(r.debt) > 0n || BigInt(r.reserve) === 0n,
+  );
   const availability = paused
-    ? 'pool_paused'
-    : gated
-      ? 'epoch_gated'
-      : active !== zeroHash
-        ? 'match_in_flight'
-        : null;
+    ? 'treasury_paused'
+    : unfundedReserve
+      ? 'native_funding'
+      : gated
+        ? 'epoch_gated'
+        : active !== zeroHash
+          ? 'match_in_flight'
+          : null;
 
   return {
     deploymentId: d.deploymentId,

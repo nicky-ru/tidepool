@@ -67,9 +67,21 @@ void test('SweepAutomator scarcity pricing and hysteresis match pooled-policy.ts
         const [opFee, poolFee, netCredit, totalBps] =
           await automator.read.feeAmounts([gross, sIdx, dIdx]);
         const ts = tsFeeAmounts(gross, sName, dName);
-        assert.equal(opFee, ts.operatorFee, `opFee ${gross} ${sName}->${dName}`);
-        assert.equal(poolFee, ts.poolFee, `poolFee ${gross} ${sName}->${dName}`);
-        assert.equal(netCredit, ts.netCredit, `net ${gross} ${sName}->${dName}`);
+        assert.equal(
+          opFee,
+          ts.operatorFee,
+          `opFee ${gross} ${sName}->${dName}`,
+        );
+        assert.equal(
+          poolFee,
+          ts.poolFee,
+          `poolFee ${gross} ${sName}->${dName}`,
+        );
+        assert.equal(
+          netCredit,
+          ts.netCredit,
+          `net ${gross} ${sName}->${dName}`,
+        );
         assert.equal(totalBps, ts.totalBps, `bps ${gross} ${sName}->${dName}`);
       }
     }
@@ -102,171 +114,175 @@ void test('SweepAutomator zero-operator enrollment (both orderings), event-drive
     join(tmp, 'relay.sqlite'),
   );
   try {
-  async function drain() {
-    for (let i = 0; i < 100; i++) {
-      const r = await relay.tick();
-      assert.equal(r.blocked, 0, 'A local callback is blocked');
-      if (!r.delivered) return;
+    async function drain() {
+      for (let i = 0; i < 100; i++) {
+        const r = await relay.tick();
+        assert.equal(r.blocked, 0, 'A local callback is blocked');
+        if (!r.delivered) return;
+      }
+      throw new Error('Local relay did not settle');
     }
-    throw new Error('Local relay did not settle');
-  }
 
-  // Fund reserves and seed 100 USDC LP liquidity on both chains.
-  await f.coordinator.write.fundReserve({ value: parseEther('0.05') });
-  await automator.write.fundReserve({ value: parseEther('0.05') });
-  for (const [idx, route] of f.routes.entries()) {
-    await route.router.write.fundReserve({ value: parseEther('0.05') });
-    await f.deposit(idx, 4, 100_000_000n);
-  }
-  await drain();
-  await f.register.write.closeEpoch();
-  await drain();
-  await f.register.write.priceEpoch();
-  await drain();
+    // Fund reserves and seed 100 USDC LP liquidity on both chains.
+    await f.coordinator.write.fundReserve({ value: parseEther('0.05') });
+    await automator.write.fundReserve({ value: parseEther('0.05') });
+    for (const [idx, route] of f.routes.entries()) {
+      await route.router.write.fundReserve({ value: parseEther('0.05') });
+      await f.deposit(idx, 4, 100_000_000n);
+    }
+    await drain();
+    await f.register.write.closeEpoch();
+    await drain();
+    await f.register.write.priceEpoch();
+    await drain();
 
-  const expiresAt = (await f.client.getBlock()).timestamp + 3600n;
-  const makeRule = (vault: Address, recipient: Address) => ({
-    poolId: f.manifest.pool.poolId,
-    sourceChainId: BigInt(source.chainId),
-    sourceVault: vault,
-    destinationChainId: BigInt(destination.chainId),
-    destinationRecipient: recipient,
-    operatorRecipient: f.manifest.operator,
-    accumulationThreshold: 100_000n,
-    operatingFloor: 0n,
-    grossLot: 100_000n,
-    minimumNet: 99_000n,
-    maximumFee: 1_000n,
-    expiresAt,
-  });
+    const expiresAt = (await f.client.getBlock()).timestamp + 3600n;
+    const makeRule = (vault: Address, recipient: Address) => ({
+      poolId: f.manifest.pool.poolId,
+      sourceChainId: BigInt(source.chainId),
+      sourceVault: vault,
+      destinationChainId: BigInt(destination.chainId),
+      destinationRecipient: recipient,
+      operatorRecipient: f.manifest.operator,
+      accumulationThreshold: 100_000n,
+      operatingFloor: 0n,
+      grossLot: 100_000n,
+      minimumNet: 99_000n,
+      maximumFee: 1_000n,
+      expiresAt,
+    });
 
-  // Ordering A: MerchantVaultCreated -> setPolicy (wallet7)
-  const w7 = f.accounts[7]!.account;
-  const m7 = derivedPooledMerchant(f.manifest.deploymentId, w7.address);
-  const c7 = await f.mined(
-    source.client,
-    await source.router.write.createMerchantVault({ account: w7 }),
-  );
-  const v7 = parseEventLogs({
-    abi: source.router.abi,
-    eventName: 'MerchantVaultCreated',
-    logs: c7.logs,
-  })[0]!.args.vault;
-  await drain();
-  assert.equal(
-    await f.coordinator.read.merchantVaults([
-      m7.merchantId,
-      BigInt(source.chainId),
-    ]),
-    zeroAddress,
-  );
-  await mandates.write.setPolicy(
-    [m7.merchantId, 0n, [makeRule(v7, w7.address)]],
-    { account: w7 },
-  );
-  await drain();
-  assert(
-    isAddressEqual(
+    // Ordering A: MerchantVaultCreated -> setPolicy (wallet7)
+    const w7 = f.accounts[7]!.account;
+    const m7 = derivedPooledMerchant(f.manifest.deploymentId, w7.address);
+    const c7 = await f.mined(
+      source.client,
+      await source.router.write.createMerchantVault({ account: w7 }),
+    );
+    const v7 = parseEventLogs({
+      abi: source.router.abi,
+      eventName: 'MerchantVaultCreated',
+      logs: c7.logs,
+    })[0]!.args.vault;
+    await drain();
+    assert.equal(
       await f.coordinator.read.merchantVaults([
         m7.merchantId,
         BigInt(source.chainId),
       ]),
-      v7,
-    ),
-  );
-  assert.equal(
-    (await automator.read.trackers([BigInt(source.chainId), v7]))[2],
-    true,
-  );
+      zeroAddress,
+    );
+    await mandates.write.setPolicy(
+      [m7.merchantId, 0n, [makeRule(v7, w7.address)]],
+      { account: w7 },
+    );
+    await drain();
+    assert(
+      isAddressEqual(
+        await f.coordinator.read.merchantVaults([
+          m7.merchantId,
+          BigInt(source.chainId),
+        ]),
+        v7,
+      ),
+    );
+    assert.equal(
+      (await automator.read.trackers([BigInt(source.chainId), v7]))[2],
+      true,
+    );
 
-  // Ordering B: setPolicy -> MerchantVaultCreated (wallet8)
-  const w8 = f.accounts[8]!.account;
-  const m8 = derivedPooledMerchant(f.manifest.deploymentId, w8.address);
-  const c8 = await f.mined(
-    source.client,
-    await source.router.write.createMerchantVault({ account: w8 }),
-  );
-  const v8 = parseEventLogs({
-    abi: source.router.abi,
-    eventName: 'MerchantVaultCreated',
-    logs: c8.logs,
-  })[0]!.args.vault;
-  await mandates.write.setPolicy(
-    [m8.merchantId, 0n, [makeRule(v8, w8.address)]],
-    { account: w8 },
-  );
-  await drain();
-  assert(
-    isAddressEqual(
-      await f.coordinator.read.merchantVaults([
-        m8.merchantId,
-        BigInt(source.chainId),
-      ]),
-      v8,
-    ),
-  );
+    // Ordering B: setPolicy -> MerchantVaultCreated (wallet8)
+    const w8 = f.accounts[8]!.account;
+    const m8 = derivedPooledMerchant(f.manifest.deploymentId, w8.address);
+    const c8 = await f.mined(
+      source.client,
+      await source.router.write.createMerchantVault({ account: w8 }),
+    );
+    const v8 = parseEventLogs({
+      abi: source.router.abi,
+      eventName: 'MerchantVaultCreated',
+      logs: c8.logs,
+    })[0]!.args.vault;
+    await mandates.write.setPolicy(
+      [m8.merchantId, 0n, [makeRule(v8, w8.address)]],
+      { account: w8 },
+    );
+    await drain();
+    assert(
+      isAddressEqual(
+        await f.coordinator.read.merchantVaults([
+          m8.merchantId,
+          BigInt(source.chainId),
+        ]),
+        v8,
+      ),
+    );
 
-  // Event-driven Sweep: 9 x 0.01 USDC -> 0 callbacks; 10th -> full Sweep with zero operator txs!
-  const beforeCallbacks = await f.system.read.callbacks();
-  for (let i = 0; i < 9; i++) {
+    // Event-driven Sweep: 9 x 0.01 USDC -> 0 callbacks; 10th -> full Sweep with zero operator txs!
+    const beforeCallbacks = await f.system.read.callbacks();
+    for (let i = 0; i < 9; i++) {
+      await source.token.write.mint([v7, 10_000n]);
+      await drain();
+    }
+    assert.equal(
+      await f.system.read.callbacks(),
+      beforeCallbacks,
+      'Payments 1-9 below threshold should trigger 0 callbacks',
+    );
+    const beforeDstBalance = await destination.token.read.balanceOf([
+      w7.address,
+    ]);
     await source.token.write.mint([v7, 10_000n]);
     await drain();
-  }
-  assert.equal(
-    await f.system.read.callbacks(),
-    beforeCallbacks,
-    'Payments 1-9 below threshold should trigger 0 callbacks',
-  );
-  const beforeDstBalance = await destination.token.read.balanceOf([w7.address]);
-  await source.token.write.mint([v7, 10_000n]);
-  await drain();
-  const afterDstBalance = await destination.token.read.balanceOf([w7.address]);
-  assert(
-    afterDstBalance > beforeDstBalance,
-    '10th payment should trigger autonomous Sweep payout on destination chain',
-  );
-  assert.equal(
-    await f.coordinator.read.activeMatch([f.manifest.pool.poolId]),
-    zeroHash,
-  );
+    const afterDstBalance = await destination.token.read.balanceOf([
+      w7.address,
+    ]);
+    assert(
+      afterDstBalance > beforeDstBalance,
+      '10th payment should trigger autonomous Sweep payout on destination chain',
+    );
+    assert.equal(
+      await f.coordinator.read.activeMatch([f.manifest.pool.poolId]),
+      zeroHash,
+    );
 
-  // Contention queue: advance past 3s reconcile cooldown, then both w7 and w8 cross threshold before drain
-  const tc = await f.cc.viem.getTestClient({ mode: 'hardhat' });
-  await tc.increaseTime({ seconds: 5 });
-  await tc.mine({ blocks: 1 });
-  const b7 = await destination.token.read.balanceOf([w7.address]);
-  const b8 = await destination.token.read.balanceOf([w8.address]);
-  await source.token.write.mint([v7, 100_000n]);
-  await source.token.write.mint([v8, 100_000n]);
-  await drain();
-  assert((await destination.token.read.balanceOf([w7.address])) > b7);
-  assert((await destination.token.read.balanceOf([w8.address])) > b8);
+    // Contention queue: advance past 3s reconcile cooldown, then both w7 and w8 cross threshold before drain
+    const tc = await f.cc.viem.getTestClient({ mode: 'hardhat' });
+    await tc.increaseTime({ seconds: 5 });
+    await tc.mine({ blocks: 1 });
+    const b7 = await destination.token.read.balanceOf([w7.address]);
+    const b8 = await destination.token.read.balanceOf([w8.address]);
+    await source.token.write.mint([v7, 100_000n]);
+    await source.token.write.mint([v8, 100_000n]);
+    await drain();
+    assert((await destination.token.read.balanceOf([w7.address])) > b7);
+    assert((await destination.token.read.balanceOf([w8.address])) > b8);
 
-  // Manual unsubscribe: non-owner reverts; owner succeeds and stops tracking
-  const w9 = f.accounts[9]!.account;
-  await assert.rejects(
-    automator.write.unsubscribeMerchant([BigInt(source.chainId)], {
-      account: w9,
-    }),
-  );
-  await assert.rejects(
-    automator.write.unsubscribeVault([BigInt(source.chainId), v7], {
-      account: w8,
-    }),
-  );
-  const unsubBefore = await f.system.read.unsubscriptions();
-  await automator.write.unsubscribeMerchant([BigInt(source.chainId)], {
-    account: w7,
-  });
-  assert.equal(await f.system.read.unsubscriptions(), unsubBefore + 1n);
-  assert.equal(
-    (await automator.read.trackers([BigInt(source.chainId), v7]))[2],
-    false,
-  );
-  const cbAfterUnsub = await f.system.read.callbacks();
-  await source.token.write.mint([v7, 100_000n]);
-  await drain();
-  assert.equal(await f.system.read.callbacks(), cbAfterUnsub);
+    // Manual unsubscribe: non-owner reverts; owner succeeds and stops tracking
+    const w9 = f.accounts[9]!.account;
+    await assert.rejects(
+      automator.write.unsubscribeMerchant([BigInt(source.chainId)], {
+        account: w9,
+      }),
+    );
+    await assert.rejects(
+      automator.write.unsubscribeVault([BigInt(source.chainId), v7], {
+        account: w8,
+      }),
+    );
+    const unsubBefore = await f.system.read.unsubscriptions();
+    await automator.write.unsubscribeMerchant([BigInt(source.chainId)], {
+      account: w7,
+    });
+    assert.equal(await f.system.read.unsubscriptions(), unsubBefore + 1n);
+    assert.equal(
+      (await automator.read.trackers([BigInt(source.chainId), v7]))[2],
+      false,
+    );
+    const cbAfterUnsub = await f.system.read.callbacks();
+    await source.token.write.mint([v7, 100_000n]);
+    await drain();
+    assert.equal(await f.system.read.callbacks(), cbAfterUnsub);
   } finally {
     await relay.close();
   }

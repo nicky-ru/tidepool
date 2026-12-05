@@ -52,7 +52,7 @@ async function paginatedLogs<T>(
   if (local) return read(start, end);
   const out: T[] = [];
   let pageSize = 1_000n;
-  for (let next = start; next <= end; ) {
+  for (let next = start; next <= end;) {
     const to = next + pageSize - 1n < end ? next + pageSize - 1n : end;
     try {
       out.push(...(await read(next, to)));

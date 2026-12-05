@@ -444,7 +444,12 @@ function Console(context: PoolContext & { account: Address }) {
         <div className="p02-funding-grid">
           {reserves.map((r) => (
             <article
-              id={`funding-${r.chainId}-${r.target}`}
+              id={
+                d.coordinator.automator &&
+                isAddressEqual(r.target, d.coordinator.automator)
+                  ? 'funding-automator'
+                  : `funding-${r.chainId}`
+              }
               key={`${r.chainId}-${r.target}`}
             >
               <header>

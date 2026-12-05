@@ -239,6 +239,9 @@ void test('authenticated golden fills, immutable unpaid entitlements, missing re
 
 void test('standing policy checks revision, owner, beneficiaries, nonce and actual source threshold', async (ctx) => {
   const f = await poolFixture(ctx);
+  await f.coordinator.write.setAutomator([
+    '0x0000000000000000000000000000000000000000',
+  ]);
   const [b, u] = f.routes;
   assert(b && u);
   await f.deposit(1, 4, 3000000n);

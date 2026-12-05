@@ -1,11 +1,4 @@
-import {
-  pooledQuoteDigest,
-  standingAuthorizationDigest,
-  treasuryIntentTypedData,
-  type PooledMatchTerms,
-  type TreasuryIntentLimits,
-} from '@reactive402/shared/pooled';
-import { hashTypedData, zeroHash, type Address, type Hex } from 'viem';
+import type { Address, Hex } from 'viem';
 
 export interface InventoryBand {
   entryLow: bigint;
@@ -91,51 +84,4 @@ export interface SourceRule {
   minimumNet: bigint;
   maximumFee: bigint;
   expiresAt: bigint;
-}
-
-export function candidate(
-  terms: PooledMatchTerms,
-  limits: TreasuryIntentLimits,
-  source: Direction,
-  destination: Direction,
-  availableDestination: bigint,
-  destinationFloor: bigint,
-) {
-  const fee = feeAmounts(terms.grossDebit, source, destination);
-  if (
-    fee.netCredit <= 0n ||
-    fee.netCredit < limits.minimumNetPayout ||
-    fee.totalFee > limits.maximumTotalFee ||
-    fee.totalFee * 10_000n > terms.grossDebit * localPricing.maximumTotalBps
-  )
-    return { reason: 'fee_limit_after_rounding' } as const;
-  if (availableDestination < fee.netCredit + destinationFloor)
-    return { reason: 'destination_inventory' } as const;
-  const priced = {
-    ...terms,
-    operatorFee: fee.operatorFee,
-    poolFee: fee.poolFee,
-    netCredit: fee.netCredit,
-  };
-  const authorizationDigest =
-    terms.authorizationKind === 1
-      ? standingAuthorizationDigest(priced)
-      : hashTypedData(treasuryIntentTypedData(priced, limits));
-  return {
-    quote: {
-      terms: { ...priced, authorizationDigest },
-      limits,
-      digest: pooledQuoteDigest(priced),
-      totalBps: fee.totalBps,
-    },
-  } as const;
-}
-
-export function emptyAmounts() {
-  return {
-    authorizationDigest: zeroHash,
-    netCredit: 0n,
-    operatorFee: 0n,
-    poolFee: 0n,
-  };
 }

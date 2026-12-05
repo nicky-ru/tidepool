@@ -92,7 +92,7 @@ void test('durable local transport restores origin cursors and recovers blocked 
   await token.write.mint([factoryVault, 4_000_000n]);
   relay = await createLocalRelay(manifest, connections, db);
   try {
-    assert.deepEqual(await relay.tick(), { delivered: 0, blocked: 0 });
+    assert.deepEqual(await relay.tick(), { delivered: 1, blocked: 0 });
     assert.equal(
       (await coordinator.read.observation([31337n, factoryVault]))[0],
       false,

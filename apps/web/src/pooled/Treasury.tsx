@@ -21,16 +21,7 @@ import {
   keccak256,
   type Hex,
 } from 'viem';
-import {
-  api,
-  chainName,
-  fresh,
-  get,
-  usd,
-  useAction,
-  useRead,
-  when,
-} from './local.js';
+import { api, chainName, get, usd, useAction, useRead, when } from './local.js';
 import { Corrective } from './Corrective.js';
 import { MerchantVaults, type MerchantVaultView } from './MerchantVaults.js';
 import {

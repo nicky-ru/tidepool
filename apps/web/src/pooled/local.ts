@@ -727,8 +727,7 @@ export function useAction(
       ...(call.value !== undefined && { value: call.value }),
     };
     const estimated = await rpc.estimateGas(transaction);
-    const gas =
-      chain === reactiveTestnet.id ? estimated + 600_000n : estimated;
+    const gas = chain === reactiveTestnet.id ? estimated + 600_000n : estimated;
     if (!mounted.current) throw new Error('Transaction review cancelled.');
     const confirmed = await new Promise<boolean>((resolve) => {
       reviewDecision.current = resolve;

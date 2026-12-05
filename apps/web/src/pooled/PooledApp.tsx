@@ -7,10 +7,7 @@ import {
   Shield,
   Wallet,
 } from 'lucide-react';
-import {
-  parsePooledDeployment,
-  type PooledTreasuryView,
-} from '@reactive402/shared/pooled';
+import { parsePooledDeployment } from '@reactive402/shared/pooled';
 import { isHash } from 'viem';
 import { IntentPage } from './IntentPage.js';
 import { Operator } from './Operator.js';

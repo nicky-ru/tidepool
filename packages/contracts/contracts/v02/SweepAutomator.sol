@@ -262,7 +262,10 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
     _unsubscribeVault(sourceChainId, vault, tr);
   }
 
-  function unsubscribeVault(uint256 sourceChainId, address vault) external admin {
+  function unsubscribeVault(
+    uint256 sourceChainId,
+    address vault
+  ) external admin {
     VaultTracker storage tr = trackers[sourceChainId][vault];
     if (vault == address(0) || tr.merchantId == 0) revert InvalidTerms();
     _unsubscribeVault(sourceChainId, vault, tr);
@@ -307,24 +310,27 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
       uint256 totalBps
     )
   {
-    int256 pSrc = source == Direction.SCARCE
-      ? int256(1)
-      : source == Direction.EXCESS
-        ? int256(-1)
-        : int256(0);
-    int256 pDst = destination == Direction.SCARCE
-      ? int256(1)
-      : destination == Direction.EXCESS
-        ? int256(-1)
-        : int256(0);
-    int256 raw = int256(pricing.automationBps + pricing.basePoolBps) +
-      (pDst - pSrc) *
-      int256(pricing.scarcityBps);
-    uint256 bps = raw < int256(pricing.minimumTotalBps)
-      ? pricing.minimumTotalBps
-      : raw > int256(pricing.maximumTotalBps)
-        ? pricing.maximumTotalBps
-        : uint256(raw);
+    int256 pSrc =
+      source == Direction.SCARCE
+        ? int256(1)
+        : source == Direction.EXCESS
+          ? int256(-1)
+          : int256(0);
+    int256 pDst =
+      destination == Direction.SCARCE
+        ? int256(1)
+        : destination == Direction.EXCESS
+          ? int256(-1)
+          : int256(0);
+    int256 raw =
+      int256(pricing.automationBps + pricing.basePoolBps) +
+        (pDst - pSrc) * int256(pricing.scarcityBps);
+    uint256 bps =
+      raw < int256(pricing.minimumTotalBps)
+        ? pricing.minimumTotalBps
+        : raw > int256(pricing.maximumTotalBps)
+          ? pricing.maximumTotalBps
+          : uint256(raw);
     uint256 total = (gross * bps + 9_999) / 10_000;
     operatorFee = (gross * pricing.automationBps + 9_999) / 10_000;
     poolFee = total - operatorFee;
@@ -340,9 +346,7 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
     if (
       log_.topic0 == MERCHANT_VAULT_CREATED && log_.contractAddress == router
     ) {
-      if (
-        log_.topic2 > type(uint160).max || log_.data.length != 32
-      ) return;
+      if (log_.topic2 > type(uint160).max || log_.data.length != 32) return;
       bytes32 merchantId = bytes32(log_.topic1);
       address owner = address(uint160(log_.topic2));
       address vault = abi.decode(log_.data, (address));
@@ -368,11 +372,14 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
     }
   }
 
-  function onPolicyUpdated(bytes32 merchantId) external override onlyCoordinator {
+  function onPolicyUpdated(
+    bytes32 merchantId
+  ) external override onlyCoordinator {
     (, address registeredOwner) = coordinator.merchants(merchantId);
-    address owner = registeredOwner != address(0)
-      ? registeredOwner
-      : discoveredOwner[merchantId];
+    address owner =
+      registeredOwner != address(0)
+        ? registeredOwner
+        : discoveredOwner[merchantId];
     for (uint256 i; i < 2; ++i) {
       uint256 chainId = chainIds[i];
       address vault = coordinator.merchantVaults(merchantId, chainId);
@@ -583,7 +590,15 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
     SweepQuote memory q = _priceSweep(sourceChainId, rule);
     if (!q.ok) return false;
 
-    return _openMatch(tr.merchantId, currentRev, sourceChainId, sourceVault, rule, q);
+    return
+      _openMatch(
+        tr.merchantId,
+        currentRev,
+        sourceChainId,
+        sourceVault,
+        rule,
+        q
+      );
   }
 
   function _priceSweep(

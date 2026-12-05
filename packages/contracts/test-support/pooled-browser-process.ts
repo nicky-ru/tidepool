@@ -7,6 +7,8 @@ import {
   createPublicClient,
   createWalletClient,
   defineChain,
+  erc20Abi,
+  getAbiItem,
   http,
   parseAbi,
   parseAbiItem,
@@ -14,10 +16,11 @@ import {
   type Address,
   type Hex,
 } from 'viem';
+import { abis } from '@reactive402/shared';
 import {
   parsePooledDeployment,
   pooledAbis,
-  type PooledTreasuryView,
+  pooledMerchantVault,
 } from '@reactive402/shared/pooled';
 import profile from '../../../docs/v0.2/local-profile.json' with { type: 'json' };
 
@@ -320,10 +323,200 @@ export async function withPooledBrowser<T>(
       });
       return reader.waitForTransactionReceipt({ hash });
     }
+    async function treasury() {
+      const coord = coordinator.reader;
+      const coordContract = {
+        abi: pooledAbis.PooledCoordinator,
+        address: deployment.coordinator.address,
+      } as const;
+      const [paused, coordFunding, openedLogs, policyLogs] = await Promise.all([
+        coord.readContract({
+          ...coordContract,
+          functionName: 'paused',
+          args: [deployment.pool.poolId],
+        }),
+        coord.readContract({
+          ...coordContract,
+          functionName: 'fundingStatus',
+        }),
+        coord.getLogs({
+          address: deployment.coordinator.address,
+          event: getAbiItem({
+            abi: pooledAbis.PooledCoordinator,
+            name: 'MatchOpened',
+          }),
+          fromBlock: BigInt(deployment.coordinator.startBlock),
+          toBlock: 'latest',
+          strict: true,
+        }),
+        coord.getLogs({
+          address: deployment.coordinator.mandates,
+          event: getAbiItem({
+            abi: pooledAbis.TreasuryMandates,
+            name: 'PolicyUpdated',
+          }),
+          fromBlock: BigInt(deployment.coordinator.startBlock),
+          toBlock: 'latest',
+          strict: true,
+        }),
+      ]);
+      const decisions = ['NONE', 'COMMIT', 'CANCEL'] as const;
+      const legStates = [
+        'UNKNOWN',
+        'PREPARED',
+        'REJECTED',
+        'CANCELLED',
+        'COMMITTED_UNPAID',
+        'PAID',
+      ] as const;
+      const intents = await Promise.all(
+        openedLogs.map(async (l) => {
+          const [dIdx, sIdx, dstIdx, allocated, terminal] =
+            await coord.readContract({
+              ...coordContract,
+              functionName: 'matchStatus',
+              args: [l.args.matchId],
+            });
+          const decision = decisions[dIdx] ?? 'NONE';
+          const status = terminal
+            ? decision === 'COMMIT'
+              ? 'COMPLETED'
+              : 'CANCELLED'
+            : decision === 'COMMIT'
+              ? 'COMMITTED'
+              : 'PREPARING';
+          return {
+            matchId: l.args.matchId,
+            terms: {
+              ...l.args.terms,
+              merchantId: l.args.terms.merchantId,
+              policyRevision: l.args.terms.policyRevision.toString(),
+              sourceChainId: l.args.terms.sourceChainId.toString(),
+              destinationChainId: l.args.terms.destinationChainId.toString(),
+              grossDebit: l.args.terms.grossDebit.toString(),
+              netCredit: l.args.terms.netCredit.toString(),
+              operatorFee: l.args.terms.operatorFee.toString(),
+              poolFee: l.args.terms.poolFee.toString(),
+            },
+            decision,
+            status,
+            source: legStates[sIdx] ?? 'UNKNOWN',
+            destination: legStates[dstIdx] ?? 'UNKNOWN',
+            allocated,
+          };
+        }),
+      );
+      const feeReserves = [
+        {
+          chainId: deployment.coordinator.chainId,
+          target: deployment.coordinator.address,
+          reserve: coordFunding[1].toString(),
+          debt: coordFunding[2].toString(),
+        },
+      ];
+      const merchantBalances: {
+        merchantId: Hex;
+        chainId: number;
+        cash: string;
+        free: string;
+        reserved: string;
+      }[] = [];
+      const fees: { matchId: Hex; chainId: number }[] = [];
+      for (const route of deployment.routes) {
+        const rpc = chainAt(route.chainId).reader;
+        const [rf, allocLogs] = await Promise.all([
+          rpc.readContract({
+            abi: pooledAbis.PooledRouter,
+            address: route.router,
+            functionName: 'fundingStatus',
+          }),
+          rpc.getLogs({
+            address: route.router,
+            event: getAbiItem({
+              abi: pooledAbis.PooledRouter,
+              name: 'SourceAllocated',
+            }),
+            fromBlock: BigInt(route.startBlock),
+            toBlock: 'latest',
+            strict: true,
+          }),
+        ]);
+        feeReserves.push({
+          chainId: route.chainId,
+          target: route.router,
+          reserve: rf[1].toString(),
+          debt: rf[2].toString(),
+        });
+        for (const l of allocLogs)
+          fees.push({ matchId: l.args.matchId, chainId: route.chainId });
+        for (const m of deployment.merchants) {
+          const mv = pooledMerchantVault(route, m.merchantId);
+          const [cash, free, reserved] = await Promise.all([
+            rpc.readContract({
+              abi: erc20Abi,
+              address: route.token,
+              functionName: 'balanceOf',
+              args: [mv],
+            }),
+            rpc.readContract({
+              abi: abis.Vault,
+              address: mv,
+              functionName: 'freeBalance',
+            }),
+            rpc.readContract({
+              abi: abis.Vault,
+              address: mv,
+              functionName: 'reserved',
+            }),
+          ]);
+          merchantBalances.push({
+            merchantId: m.merchantId,
+            chainId: route.chainId,
+            cash: cash.toString(),
+            free: free.toString(),
+            reserved: reserved.toString(),
+          });
+        }
+      }
+      const merchantIds = new Set<Hex>(
+        deployment.merchants.map((m) => m.merchantId),
+      );
+      for (const l of policyLogs) merchantIds.add(l.args.merchantId);
+      const policies = [];
+      for (const merchantId of merchantIds) {
+        const rev = await coord.readContract({
+          abi: pooledAbis.TreasuryMandates,
+          address: deployment.coordinator.mandates,
+          functionName: 'revision',
+          args: [merchantId],
+        });
+        if (rev === 0n) continue;
+        policies.push({ merchantId, revision: rev.toString() });
+      }
+      const unfunded = feeReserves.some(
+        (r) => BigInt(r.debt) > 0n || BigInt(r.reserve) === 0n,
+      );
+      return {
+        deploymentId: deployment.deploymentId,
+        availability: paused
+          ? 'treasury_paused'
+          : unfunded
+            ? 'native_funding'
+            : null,
+        intents,
+        policies,
+        merchantBalances,
+        feeReserves,
+        fees,
+        sponsorship: [],
+      };
+    }
+
     return {
       appUrl: appUrl()!,
       deployment,
       urls,
+      treasury,
       advanceEpoch,
       blockDestinationTransfers,
       setDestinationCallbackDebt,
