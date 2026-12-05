@@ -391,6 +391,12 @@ export async function withPooledBrowser<T>(
             matchId: l.args.matchId,
             terms: {
               ...l.args.terms,
+              coordinatorChainId: l.args.terms.coordinatorChainId.toString(),
+              intentNonce: l.args.terms.intentNonce.toString(),
+              sourceOperatingFloor:
+                l.args.terms.sourceOperatingFloor.toString(),
+              quoteExpiresAt: l.args.terms.quoteExpiresAt.toString(),
+              prepareDeadline: l.args.terms.prepareDeadline.toString(),
               merchantId: l.args.terms.merchantId,
               policyRevision: l.args.terms.policyRevision.toString(),
               sourceChainId: l.args.terms.sourceChainId.toString(),
@@ -423,7 +429,7 @@ export async function withPooledBrowser<T>(
         free: string;
         reserved: string;
       }[] = [];
-      const fees: { matchId: Hex; chainId: number }[] = [];
+      const fees: { kind: 'allocated'; matchId: Hex; chainId: number }[] = [];
       for (const route of deployment.routes) {
         const rpc = chainAt(route.chainId).reader;
         const [rf, allocLogs] = await Promise.all([
@@ -450,7 +456,11 @@ export async function withPooledBrowser<T>(
           debt: rf[2].toString(),
         });
         for (const l of allocLogs)
-          fees.push({ matchId: l.args.matchId, chainId: route.chainId });
+          fees.push({
+            kind: 'allocated',
+            matchId: l.args.matchId,
+            chainId: route.chainId,
+          });
         for (const m of deployment.merchants) {
           const mv = pooledMerchantVault(route, m.merchantId);
           const [cash, free, reserved] = await Promise.all([

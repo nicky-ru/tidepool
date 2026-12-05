@@ -402,6 +402,15 @@ export async function readTreasuryView(
     }
   }
 
+  const unfundedReserve = feeReserves.some(
+    (r) => BigInt(r.debt) > 0n || BigInt(r.reserve) === 0n,
+  );
+  const blockReason = paused
+    ? 'treasury_paused'
+    : unfundedReserve
+      ? 'native_funding'
+      : null;
+
   const merchantIds = new Set<Hex>(d.merchants.map((m) => m.merchantId));
   for (const l of policyLogs) merchantIds.add(l.args.merchantId);
 
@@ -448,7 +457,28 @@ export async function readTreasuryView(
       ),
       allowRetainLocally: false,
       sources,
-      evaluations: [],
+      evaluations: sources.flatMap((s) => {
+        if (blockReason)
+          return [
+            {
+              sourceChainId: Number(s.sourceChainId),
+              observation: coordObs,
+              reason: blockReason,
+            },
+          ];
+        const dstInv = inventory.find(
+          (i) => i.chainId === Number(s.destinationChainId),
+        );
+        if (dstInv && BigInt(dstInv.free) < BigInt(s.minimumNet) + 1_000_000n)
+          return [
+            {
+              sourceChainId: Number(s.sourceChainId),
+              observation: coordObs,
+              reason: 'destination_inventory',
+            },
+          ];
+        return [];
+      }),
       observation: coordObs,
     });
   }
@@ -520,7 +550,13 @@ export async function readTreasuryView(
           l.transactionHash,
           l.logIndex,
         ),
-        recovery: null,
+        recovery:
+          !terminal &&
+          (source === 'COMMITTED_UNPAID' || destination === 'COMMITTED_UNPAID')
+            ? 'local_transfer'
+            : !terminal && decision !== 'NONE'
+              ? 'callback_delivery'
+              : null,
       };
     }),
   );
@@ -554,18 +590,9 @@ export async function readTreasuryView(
     functionName: 'activeMatch',
     args: [d.pool.poolId],
   });
-  const unfundedReserve = feeReserves.some(
-    (r) => BigInt(r.debt) > 0n || BigInt(r.reserve) === 0n,
-  );
-  const availability = paused
-    ? 'treasury_paused'
-    : unfundedReserve
-      ? 'native_funding'
-      : gated
-        ? 'epoch_gated'
-        : active !== zeroHash
-          ? 'match_in_flight'
-          : null;
+  const availability =
+    blockReason ??
+    (gated ? 'epoch_gated' : active !== zeroHash ? 'match_in_flight' : null);
 
   return {
     deploymentId: d.deploymentId,
