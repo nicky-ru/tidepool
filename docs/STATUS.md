@@ -29,4 +29,4 @@ Confirmed on November 25, 2026 across 85 mined transactions ([itemized fee repor
 - [x] Gitleaks secret scan passed on repository history (flagging only public testnet USDC contract addresses)
 - [x] Add `LICENSE` file before inviting external reuse
 - [x] Internal financial and commercial models moved out of the public repository
-- [ ] Re-run `gitleaks git --redact --log-opts=--all .` and confirm `git ls-files -- reports .vercel` is empty before making repository public
+- [x] Re-run `gitleaks git --redact --log-opts=--all .` and confirm `git ls-files -- reports .vercel` is empty before making repository public
