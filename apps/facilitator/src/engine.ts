@@ -19,6 +19,25 @@ export interface NetworkSigner {
   signer: (paymentKey: string) => FacilitatorEvmSigner;
   resume?: (paymentKey: string) => Promise<void>;
 }
+
+class RouteValidationError extends Error {}
+
+const routeRejectionMessages = new Set([
+  'Only bounded EIP-3009 authorizations are admitted',
+  'Only EOA signatures are admitted',
+  'Merchant identity mismatch',
+  'Coordinator merchant binding mismatch',
+  'Merchant endpoint document failed authorization',
+  'Merchant endpoint revision replay or conflict',
+]);
+
+function isRouteValidationError(error: unknown): boolean {
+  if (error instanceof RouteValidationError) return true;
+  if (!(error instanceof Error)) return false;
+  if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+  return routeRejectionMessages.has(error.message);
+}
+
 export class FacilitatorEngine {
   constructor(
     readonly store: CoordinationStore,
@@ -33,7 +52,7 @@ export class FacilitatorEngine {
   ) {}
   private sdk(network: Network, key: string) {
     const entry = this.networks.find((n) => n.network === network);
-    if (!entry) throw new Error('Network not admitted');
+    if (!entry) throw new RouteValidationError('Network not admitted');
     const signer = entry.signer(key);
     const sdk = new x402Facilitator().register(
       network,
@@ -76,7 +95,7 @@ export class FacilitatorEngine {
     merchantId?: `0x${string}`,
   ) {
     if (Boolean(this.merchants) !== Boolean(merchantId))
-      throw new Error('Merchant scope required');
+      throw new RouteValidationError('Merchant scope required');
     if (!merchantId) return;
     const endpoint = requirements.extra?.endpointId;
     const service = this.merchants!.setupService;
@@ -89,14 +108,14 @@ export class FacilitatorEngine {
         requirements.amount === '10000'
       )
     )
-      throw new Error('Endpoint scope mismatch');
+      throw new RouteValidationError('Endpoint scope mismatch');
     for (const option of [requirements, payload.accepted])
       if (
         option.extra?.merchantId !== merchantId ||
         option.extra?.deploymentId !== this.merchants!.deploymentId ||
         option.extra?.endpointId !== endpoint
       )
-        throw new Error('Merchant scope mismatch');
+        throw new RouteValidationError('Merchant scope mismatch');
   }
 
   async lookup(
@@ -138,7 +157,7 @@ export class FacilitatorEngine {
       payload.accepted.amount !== requirements.amount ||
       payload.accepted.payTo.toLowerCase() !== requirements.payTo.toLowerCase()
     )
-      throw new Error('Route mismatch');
+      throw new RouteValidationError('Route mismatch');
     const allowed =
       merchantId && this.merchants
         ? await this.merchants.routes(merchantId)
@@ -154,7 +173,10 @@ export class FacilitatorEngine {
         r.extra?.revision === requirements.extra?.revision &&
         (!merchantId || r.maxTimeoutSeconds === requirements.maxTimeoutSeconds),
     );
-    if (!route) throw new Error('Route unavailable or configuration changed');
+    if (!route)
+      throw new RouteValidationError(
+        'Route unavailable or configuration changed',
+      );
     return paymentIdentity(payload, requirements);
   }
   async verify(
@@ -168,8 +190,11 @@ export class FacilitatorEngine {
         payload,
         requirements,
       );
-    } catch {
-      return { isValid: false, invalidReason: 'route_not_admitted' };
+    } catch (error) {
+      if (isRouteValidationError(error)) {
+        return { isValid: false, invalidReason: 'route_not_admitted' };
+      }
+      throw error;
     }
   }
   async settle(

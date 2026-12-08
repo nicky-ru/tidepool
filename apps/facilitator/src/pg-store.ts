@@ -157,6 +157,10 @@ export class PostgresCoordinationStore implements CoordinationStore {
         throw new Error('Invalid pending nonce');
       }
       const sponsorKey = sponsor.toLowerCase();
+      await client.query(
+        'INSERT INTO nonces (sponsor, chain_id, next_nonce) VALUES ($1, $2, 0) ON CONFLICT DO NOTHING',
+        [sponsorKey, chainId],
+      );
       const nonceRows = await client.query<{ next_nonce: string }>(
         'SELECT next_nonce::text AS next_nonce FROM nonces WHERE sponsor = $1 AND chain_id = $2 FOR UPDATE',
         [sponsorKey, chainId],
@@ -308,6 +312,11 @@ export class PostgresCoordinationStore implements CoordinationStore {
   ): Promise<void> {
     await this.ensureSchema();
     const next = BigInt(revision);
+    const fast = await this.pool.query<{ digest: string }>(
+      'SELECT digest FROM acceptance_revisions WHERE scope = $1 AND revision = $2',
+      [scope, next.toString()],
+    );
+    if (fast.rows[0]?.digest === digest) return;
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');

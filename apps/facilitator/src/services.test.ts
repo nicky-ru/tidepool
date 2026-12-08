@@ -363,3 +363,116 @@ test('merchant credentials scope discovery, payment sponsorship and durable repl
   );
   expect(network.sent).toHaveLength(1);
 });
+
+test('verify classifies route validation failures as route_not_admitted and surfaces transient RPC/DB errors as 503', async () => {
+  const { store } = db();
+  const s = fixture();
+  s.config.fetchedAt = Date.now();
+  const route = paymentOptions(s.config, Date.now())[0]!;
+  const merchantId = `0x${'44'.repeat(32)}` as const;
+  const deploymentId = `0x${'55'.repeat(32)}` as const;
+  const scopedReq: PaymentRequirements = {
+    ...route,
+    extra: { ...route.extra, merchantId, deploymentId, endpointId: 'report' },
+  };
+  const payload = await signedTestPayment(scopedReq);
+  let routeError: Error | null = null;
+  const net = transport();
+  const b = new DurableBroadcaster(
+    store,
+    Number(scopedReq.network.split(':')[1]),
+    testSponsor.address,
+    net.raw,
+  );
+  const signerEntry = {
+    network: scopedReq.network,
+    signer: (key: string) =>
+      durableSigner(reads(scopedReq.asset as Hex), b, key),
+  };
+  const engine = new FacilitatorEngine(
+    store,
+    async () => s.config,
+    [signerEntry],
+    Date.now,
+    {
+      deploymentId,
+      routes: async () => {
+        if (routeError) throw routeError;
+        return [scopedReq];
+      },
+    },
+  );
+  const dbErrorEngine = new FacilitatorEngine(store, async () => {
+    throw new Error('Postgres connection timeout');
+  }, [signerEntry]);
+  const key = 'verify-classification-test-key-32';
+  const app = createFacilitatorApp(engine, new Map([[merchantId, key]]));
+  const dbErrorApp = createFacilitatorApp(dbErrorEngine, key);
+  const listen = (target: ReturnType<typeof createFacilitatorApp>) =>
+    new Promise<Server>((resolve) => {
+      const srv = target.listen(0, '127.0.0.1', () => resolve(srv));
+    });
+  const [server, dbErrorServer] = await Promise.all([
+    listen(app),
+    listen(dbErrorApp),
+  ]);
+  for (const srv of [server, dbErrorServer])
+    cleanup.push(
+      () =>
+        new Promise<void>((resolve, reject) =>
+          srv.close((e) => (e ? reject(e) : resolve())),
+        ),
+    );
+  const postVerify = (
+    srv: Server,
+    paymentPayload: unknown,
+    paymentRequirements: unknown,
+  ) => {
+    const addr = srv.address();
+    if (!addr || typeof addr === 'string') throw new Error('listen failed');
+    return fetch(`http://127.0.0.1:${addr.port}/verify`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${key}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ paymentPayload, paymentRequirements }),
+    });
+  };
+
+  // 1. Explicit validation errors -> 200 { isValid: false, invalidReason: 'route_not_admitted' }
+  const badNetwork = { ...scopedReq, network: 'eip155:999999' as const };
+  expect(await (await postVerify(server, payload, badNetwork)).json()).toEqual({
+    isValid: false,
+    invalidReason: 'route_not_admitted',
+  });
+  routeError = Object.assign(new Error('Endpoint not found'), {
+    code: 'ENOENT',
+  });
+  const missingEndpoint = await postVerify(server, payload, scopedReq);
+  expect(missingEndpoint.status).toBe(200);
+  expect(await missingEndpoint.json()).toEqual({
+    isValid: false,
+    invalidReason: 'route_not_admitted',
+  });
+  routeError = new Error('Merchant endpoint document failed authorization');
+  const invalidEndpoint = await postVerify(server, payload, scopedReq);
+  expect(invalidEndpoint.status).toBe(200);
+  expect(await invalidEndpoint.json()).toEqual({
+    isValid: false,
+    invalidReason: 'route_not_admitted',
+  });
+
+  // 2. Transient route/RPC error -> 503 payment_unavailable
+  routeError = new Error('429 Too Many Requests');
+  const rpc429 = await postVerify(server, payload, scopedReq);
+  expect(rpc429.status).toBe(503);
+  expect(await rpc429.json()).toMatchObject({ error: 'payment_unavailable' });
+
+  // 3. Transient DB error reading config -> 503 payment_unavailable
+  const dbTimeout = await postVerify(dbErrorServer, payload, route);
+  expect(dbTimeout.status).toBe(503);
+  expect(await dbTimeout.json()).toMatchObject({
+    error: 'payment_unavailable',
+  });
+});

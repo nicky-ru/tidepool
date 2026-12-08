@@ -69,9 +69,11 @@ function buildHostedFacilitator(): Express {
       chain.id,
       createPublicClient({
         chain,
+        batch: { multicall: true },
         transport: http(rpcUrlForChain(chain.id), {
           timeout: 10_000,
-          retryCount: 0,
+          retryCount: 2,
+          retryDelay: 250,
         }),
       }),
     ]),
