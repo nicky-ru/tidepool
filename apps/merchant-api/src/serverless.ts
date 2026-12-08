@@ -57,9 +57,11 @@ function buildHostedApp(): Express {
       chain.id,
       createPublicClient({
         chain,
+        batch: { multicall: true },
         transport: http(rpcUrlForChain(chain.id), {
           timeout: 10_000,
-          retryCount: 0,
+          retryCount: 2,
+          retryDelay: 250,
         }),
       }),
     ]),
@@ -172,7 +174,14 @@ function buildHostedApp(): Express {
     const acceptance = new PooledAcceptance(
       deployment,
       clients,
-      (merchantId) => store.loadEndpoint(merchantId),
+      async (merchantId) => {
+        const record = await store.load(merchantId);
+        if (!record)
+          throw Object.assign(new Error('Endpoint not found'), {
+            code: 'ENOENT',
+          });
+        return record;
+      },
       (scope, revision, digest) =>
         store.recordRevision(scope, revision, digest),
     );
@@ -218,7 +227,7 @@ function buildHostedApp(): Express {
         return;
       }
       try {
-        const result = await store.saveEndpoint(merchantId, record);
+        const result = await store.save(merchantId, record);
         if (result.status === 200) res.json(result.record);
         else res.status(409).json({ error: 'endpoint_revision_conflict' });
       } catch {
@@ -237,6 +246,7 @@ function buildHostedApp(): Express {
       clients,
       setupStore: store,
       preferenceStore: store.preferenceStore(),
+      endpointStore: store,
       facilitatorUrl,
       dynamicKey: process.env.POOLED_PERMISSIONLESS_FACILITATOR_KEY,
       acceptance,

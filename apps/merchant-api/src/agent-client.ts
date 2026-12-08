@@ -14,6 +14,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { getAddress, isHash, type Address, type Hex } from 'viem';
 import {
   derivedPooledMerchant,
+  merchantEndpointMessage,
   type PooledDeployment,
 } from '@reactive402/shared/pooled';
 import {
@@ -355,19 +356,61 @@ export async function runSetup() {
           state.deployment.deploymentId,
           account.address,
         );
+        const source = state.deployment.routes.find((r) =>
+          [84532, 31337].includes(r.chainId),
+        )!;
         const destination = state.deployment.routes.find((r) =>
           [1301, 31338].includes(r.chainId),
         )!;
-        const msg = agentPreferenceMessage({
-          deploymentId: state.deployment.deploymentId,
-          merchantId,
-          owner: account.address,
-          policyRevision: rev,
-          destinationChainId: destination.chainId,
-          expiresAt: state.preview.plan.expiresAt,
-        });
-        if (action.step !== 'preferences' || msg !== action.message)
-          throw Error('Unexpected preference signature request');
+        let msg: string;
+        if (action.step === 'preferences') {
+          msg = agentPreferenceMessage({
+            deploymentId: state.deployment.deploymentId,
+            merchantId,
+            owner: account.address,
+            policyRevision: rev,
+            destinationChainId: destination.chainId,
+            expiresAt: state.preview.plan.expiresAt,
+          });
+          if (msg !== action.message)
+            throw Error('Unexpected preference signature request');
+        } else if (action.step === 'endpoint') {
+          const acceptedChainIds = state.preview.plan.endpointAcceptedChainIds;
+          const revision = state.preview.plan.endpointRevision;
+          const issuedAt = state.preview.plan.endpointIssuedAt;
+          if (
+            !revision ||
+            !/^[1-9]\d*$/.test(revision) ||
+            !issuedAt ||
+            !/^(0|[1-9]\d*)$/.test(issuedAt) ||
+            !acceptedChainIds ||
+            !acceptedChainIds.includes(source.chainId) ||
+            new Set(acceptedChainIds).size !== acceptedChainIds.length ||
+            acceptedChainIds.some(
+              (id) => !state.deployment.routes.some((r) => r.chainId === id),
+            )
+          )
+            throw Error('Unexpected endpoint parameters');
+          msg = merchantEndpointMessage({
+            deploymentId: state.deployment.deploymentId,
+            merchantId,
+            endpointId: 'report',
+            owner: account.address,
+            revision,
+            issuedAt,
+            expiresAt: state.preview.plan.expiresAt,
+            acceptedChainIds,
+            treasury: {
+              policyRevision: rev,
+              destinationsInPreferenceOrder: [destination.chainId],
+              allowRetainLocally: false,
+            },
+          });
+          if (msg !== action.message)
+            throw Error('Unexpected endpoint signature request');
+        } else {
+          throw Error('Unexpected signature step');
+        }
         await checkPublishedPolicy(
           state.deployment,
           request,

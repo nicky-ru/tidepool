@@ -195,7 +195,7 @@ const action = {
       required: ['kind', 'step', 'message'],
       properties: {
         kind: { const: 'signature' },
-        step: { const: 'preferences' },
+        step: { enum: ['preferences', 'endpoint'] },
         message: textField,
       },
     },

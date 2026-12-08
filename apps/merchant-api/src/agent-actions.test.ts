@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { afterEach, expect, test } from 'vitest';
 import { privateKeyToAccount } from 'viem/accounts';
 import {
+  domainSeparator,
   encodeAbiParameters,
   encodeEventTopics,
   encodeFunctionData,
@@ -14,9 +15,12 @@ import {
 } from 'viem';
 import {
   derivedPooledMerchant,
+  merchantEndpointMessage,
   pooledAbis,
+  PooledAcceptance,
   type PooledDeployment,
 } from '@reactive402/shared/pooled';
+import { FileEndpointStore } from './pooled-endpoints.js';
 import {
   AgentActions,
   parseAgentRequest,
@@ -169,6 +173,19 @@ async function fixture() {
               return 10n ** 18n;
             case 'allowance':
               return state.allowance;
+            case 'name':
+              return 'USD Coin';
+            case 'decimals':
+              return 6;
+            case 'DOMAIN_SEPARATOR':
+              return domainSeparator({
+                domain: {
+                  name: 'USD Coin',
+                  version: '2',
+                  chainId,
+                  verifyingContract: route!.token,
+                },
+              });
             case 'revision':
               return state.revision;
             case 'sourceRule':
@@ -184,7 +201,12 @@ async function fixture() {
       return [chainId, client as unknown as PublicClient] as const;
     }),
   );
-  return { state, actions: new AgentActions(deployment, clients, dir), dir };
+  return {
+    state,
+    clients,
+    actions: new AgentActions(deployment, clients, dir),
+    dir,
+  };
 }
 
 test('accepts bounded integers and refuses extra authority and invalid LP minima', () => {
@@ -353,4 +375,139 @@ test('reuses a canonical vault created after preview and preserves the reviewed 
       ],
     }),
   });
+});
+
+test('auto-publishes signed MerchantEndpoint after preferences and detects revision conflicts', async () => {
+  const { clients, dir } = await fixture();
+  const endpointStore = new FileEndpointStore(dir);
+  const acceptance = new PooledAcceptance(
+    deployment,
+    clients,
+    async (merchantId) => {
+      const record = await endpointStore.load(merchantId);
+      if (!record)
+        throw Object.assign(new Error('Endpoint not found'), {
+          code: 'ENOENT',
+        });
+      return record;
+    },
+    () => undefined,
+  );
+  const actions = new AgentActions(
+    deployment,
+    clients,
+    dir,
+    endpointStore,
+    acceptance,
+  );
+  const plan = await actions.prepare(request);
+  expect(plan.endpointPublished).toBe(false);
+  expect(plan.endpointRevision).toBe('1');
+  expect(plan.endpointAcceptedChainIds).toEqual([base.chainId]);
+
+  const prefAction = await actions.next(plan);
+  if (prefAction.kind !== 'signature' || prefAction.step !== 'preferences')
+    throw Error('Expected preferences signature');
+  const prefSig = await wallet.signMessage({ message: prefAction.message });
+  const afterPref = await actions.confirm(plan, prefAction, {
+    signature: prefSig,
+  });
+
+  const endpointAction = await actions.next(afterPref);
+  expect(endpointAction).toEqual({
+    kind: 'signature',
+    step: 'endpoint',
+    message: merchantEndpointMessage({
+      deploymentId: deployment.deploymentId,
+      merchantId: merchant.merchantId,
+      endpointId: 'report',
+      owner: wallet.address,
+      revision: '1',
+      issuedAt: plan.endpointIssuedAt!,
+      expiresAt: plan.expiresAt,
+      acceptedChainIds: [base.chainId],
+      treasury: {
+        policyRevision: '1',
+        destinationsInPreferenceOrder: [uni.chainId],
+        allowRetainLocally: false,
+      },
+    }),
+  });
+  if (endpointAction.kind !== 'signature')
+    throw Error('Expected endpoint signature');
+
+  const wrongSig = await privateKeyToAccount(hash(15)).signMessage({
+    message: endpointAction.message,
+  });
+  await expect(
+    actions.confirm(afterPref, endpointAction, { signature: wrongSig }),
+  ).rejects.toThrow('authorization');
+
+  const endpointSig = await wallet.signMessage({
+    message: endpointAction.message,
+  });
+  const afterEndpoint = await actions.confirm(afterPref, endpointAction, {
+    signature: endpointSig,
+  });
+  expect(afterEndpoint.endpointPublished).toBe(true);
+  expect(await actions.next(afterEndpoint)).toEqual({ kind: 'complete' });
+
+  const stored = await endpointStore.load(merchant.merchantId);
+  expect(stored?.signature).toBe(endpointSig);
+  expect(stored?.document.treasury).toEqual({
+    policyRevision: '1',
+    destinationsInPreferenceOrder: [uni.chainId],
+    allowRetainLocally: false,
+  });
+
+  const resumed = await actions.prepare(request);
+  expect(resumed.endpointPublished).toBe(true);
+  expect(await actions.next(resumed)).toEqual({ kind: 'complete' });
+
+  // Bumping policyRevision without matching endpoint bumps revision to 2 and preserves chains.
+  await endpointStore.save(merchant.merchantId, {
+    document: {
+      ...stored!.document,
+      revision: '2',
+      acceptedChainIds: [uni.chainId],
+      treasury: {
+        policyRevision: '0',
+        destinationsInPreferenceOrder: [uni.chainId],
+        allowRetainLocally: false,
+      },
+    },
+    signature: endpointSig,
+  });
+  const bumped = await actions.prepare(request);
+  expect(bumped.endpointPublished).toBe(false);
+  expect(bumped.endpointRevision).toBe('3');
+  expect(bumped.endpointAcceptedChainIds).toEqual([uni.chainId, base.chainId]);
+
+  // Conflict at revision 1 returns 409 endpoint_revision_conflict.
+  await expect(
+    actions.confirm(afterPref, endpointAction, { signature: endpointSig }),
+  ).rejects.toMatchObject({
+    status: 409,
+    message: 'endpoint_revision_conflict',
+  });
+  endpointStore.close();
+});
+
+test('previewAgentFunding uses EIP-1559 maxFeePerGas with 25% headroom and 1.2M policy gas', async () => {
+  const { actions, clients, state } = await fixture();
+  state.source = { ...rule, expiresAt: 0n };
+  state.canonical = zeroAddress;
+  const lasna = clients.get(deployment.coordinator.chainId)!;
+  (
+    lasna as unknown as {
+      estimateFeesPerGas: () => Promise<{ maxFeePerGas: bigint }>;
+    }
+  ).estimateFeesPerGas = async () => ({ maxFeePerGas: 100n });
+  const plan = await actions.prepare(request);
+  const lasnaFunding = plan.funding?.chains.find(
+    (c) => c.chainId === deployment.coordinator.chainId,
+  );
+  // 1_200_000n * 100n * 125n / 100n = 150_000_000n
+  expect(lasnaFunding?.steps).toEqual(['policy']);
+  expect(lasnaFunding?.estimatedExecutionFeeWei).toBe('150000000');
 });

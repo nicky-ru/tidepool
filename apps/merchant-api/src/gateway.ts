@@ -22,7 +22,7 @@ export class FacilitatorGateway implements RecoverableFacilitatorClient {
   ) {
     this.client = new HTTPFacilitatorClient({
       url,
-      timeoutMs: 25000,
+      timeoutMs: 35_000,
       createAuthHeaders: async () => ({
         verify: { authorization: `Bearer ${apiKey}` },
         settle: { authorization: `Bearer ${apiKey}` },

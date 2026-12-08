@@ -404,10 +404,10 @@ export async function inspectChallenge(
   const response = await fetchImpl(resourceUrl, {
     signal: AbortSignal.timeout(15_000),
   });
-  await response.text().catch(() => '');
+  const body = (await response.text().catch(() => '')).trim();
   if (response.status !== 402)
     throw new Error(
-      `Expected 402 Payment Required challenge from ${resourceUrl}, got HTTP ${response.status}`,
+      `Expected 402 Payment Required challenge from ${resourceUrl}, got HTTP ${response.status}${body ? `: ${body.slice(0, 160)}` : ''}`,
     );
   const header = response.headers.get('payment-required');
   if (!header) throw new Error('402 response missing PAYMENT-REQUIRED header');

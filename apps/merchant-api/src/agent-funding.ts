@@ -2,10 +2,11 @@ import { erc20Abi, type PublicClient } from 'viem';
 import type { PooledDeployment } from '@reactive402/shared/pooled';
 import { AgentActionError, type AgentPlan } from './agent-actions.js';
 
-// Measured gas used by the corresponding transactions in pooled-testnet-002-fees.csv.
+// Measured gas used by the corresponding transactions in pooled-testnet-002-fees.csv,
+// with Lasna policy raised to cover v0.3 SweepAutomator enrollment and reconciliation hooks.
 const measuredGas = {
   vault: 700992n,
-  policy: 341699n,
+  policy: 1_200_000n,
   approve: 55437n,
   deposit: 324272n,
 };
@@ -60,13 +61,19 @@ export async function previewAgentFunding(
         }
       }
       const [price, balance] = await Promise.all([
-        rpc.getGasPrice(),
+        Promise.resolve()
+          .then(() =>
+            rpc.estimateFeesPerGas({ type: 'eip1559', chain: rpc.chain }),
+          )
+          .then((fees) => fees.maxFeePerGas ?? rpc.getGasPrice())
+          .catch(() => rpc.getGasPrice()),
         rpc.getBalance({ address: owner }),
       ]);
-      const estimate = steps.reduce(
+      const baseEstimate = steps.reduce(
         (sum, step) => sum + measuredGas[step] * price,
         0n,
       );
+      const estimate = (baseEstimate * 125n) / 100n;
       if (steps.length && balance === 0n)
         throw new AgentActionError(
           409,

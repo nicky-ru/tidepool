@@ -26,6 +26,7 @@ import type {
   StepCommitResult,
   StoredJob,
 } from './agent-store.js';
+import type { EndpointStore } from './pooled-endpoints.js';
 import type {
   MerchantPaymentReceipt,
   MerchantReceiptStore,
@@ -52,7 +53,7 @@ export interface PgPoolLike {
 }
 
 export class PostgresMerchantStore
-  implements MerchantReceiptStore, AgentSetupStore
+  implements MerchantReceiptStore, AgentSetupStore, EndpointStore
 {
   private readonly pool: PgPoolLike;
   private ready: Promise<void> | undefined;
@@ -361,20 +362,17 @@ export class PostgresMerchantStore
     return receipts;
   }
 
-  async loadEndpoint(merchantId: Hex): Promise<SignedMerchantEndpoint> {
+  async load(merchantId: Hex): Promise<SignedMerchantEndpoint | null> {
     await this.ensureSchema();
     const { rows } = await this.pool.query<{ record: string }>(
       'SELECT record FROM merchant_endpoints WHERE merchant_id = $1',
       [merchantId.toLowerCase()],
     );
     const row = rows[0];
-    if (!row) {
-      throw Object.assign(new Error('Endpoint not found'), { code: 'ENOENT' });
-    }
-    return JSON.parse(row.record) as SignedMerchantEndpoint;
+    return row ? (JSON.parse(row.record) as SignedMerchantEndpoint) : null;
   }
 
-  async saveEndpoint(
+  async save(
     merchantId: Hex,
     record: SignedMerchantEndpoint,
   ): Promise<
@@ -433,6 +431,11 @@ export class PostgresMerchantStore
   ): Promise<void> {
     await this.ensureSchema();
     const next = BigInt(revision);
+    const { rows: cached } = await this.pool.query<{ digest: string }>(
+      'SELECT digest FROM acceptance_revisions WHERE scope = $1 AND revision = $2',
+      [scope, next.toString()],
+    );
+    if (cached[0]?.digest === digest) return;
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');

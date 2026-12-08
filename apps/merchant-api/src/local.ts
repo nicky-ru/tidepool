@@ -10,7 +10,7 @@ import {
   pooledServiceEnvironment,
 } from '@reactive402/shared/pooled';
 import { pooledMerchantApp } from './pooled-payments.js';
-import { mountPooledEndpoints } from './pooled-endpoints.js';
+import { FileEndpointStore, mountPooledEndpoints } from './pooled-endpoints.js';
 import { SqliteResourceStore } from './index.js';
 const { deployment, clients, keys, dynamicKey, loadEndpoint } =
   await pooledServiceEnvironment(process.env, (path) => readFile(path, 'utf8'));
@@ -35,12 +35,14 @@ const app = pooledMerchantApp({
 const agent = express();
 mountAgentDiscovery(agent, deployment, clients);
 const endpointDir = process.env.POOLED_ENDPOINT_DIRECTORY;
-if (endpointDir) {
+const endpointStore = endpointDir ? new FileEndpointStore(endpointDir) : null;
+if (endpointStore) {
   mountAgentApi(agent, {
     deployment,
     clients,
     setupStore: new SqliteAgentSetupStore(store.db),
-    preferenceStore: new FileAgentPreferenceStore(endpointDir),
+    preferenceStore: new FileAgentPreferenceStore(endpointDir!),
+    endpointStore,
     facilitatorUrl,
     dynamicKey,
     acceptance,
@@ -54,7 +56,7 @@ app.use('/api/v02', agent);
 const closeEndpoints = mountPooledEndpoints(
   app,
   acceptance,
-  process.env.POOLED_ENDPOINT_DIRECTORY!,
+  endpointStore ?? endpointDir!,
 );
 const server = app.listen(Number(process.env.PORT ?? 3001), '127.0.0.1', () =>
   console.log('Merchant API listening on loopback'),
@@ -63,6 +65,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const)
   process.once(signal, () => {
     server.close(() => {
       closeEndpoints();
+      endpointStore?.close();
       store.close();
     });
   });

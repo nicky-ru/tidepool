@@ -272,7 +272,10 @@ export async function signStep(
     type: 'eip1559',
   });
   const cost = req.gas * req.maxFeePerGas;
-  if (cost > budget) throw Error('Native gas budget exceeded');
+  if (cost > budget)
+    throw Error(
+      `Native gas budget exceeded on chain ${action.chainId}: cost ${cost} wei > budget ${budget} wei (gas=${req.gas}, maxFeePerGas=${req.maxFeePerGas})`,
+    );
   const raw = await wallet.signTransaction(req);
   return {
     raw,
