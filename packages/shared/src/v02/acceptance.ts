@@ -40,7 +40,11 @@ export interface PooledRoute {
 
 export interface PooledDeployment {
   protocolVersion: '0.2';
-  release: 'local-v02-001' | 'pooled-testnet-002' | 'pooled-testnet-003';
+  release:
+    | 'local-v02-001'
+    | 'pooled-testnet-002'
+    | 'pooled-testnet-003'
+    | 'pooled-testnet-004';
   deploymentId: Hex;
   operator: Address;
   coordinator: {
@@ -198,7 +202,30 @@ export interface PooledAcceptanceOption {
   };
 }
 
+type ReadyBinding = {
+  vault: Address;
+  name: string;
+  observation: {
+    chainId: number;
+    blockNumber: string;
+    blockHash: Hex;
+    timestamp: string;
+  };
+};
+
+const READY_CACHE_TTL_MS = 10_000;
+
 export class PooledAcceptance {
+  private readonly verifiedChains = new Map<number, { name: string }>();
+  private readonly verifiedVaults = new Map<
+    string,
+    { vault: Address; owner: Address }
+  >();
+  private readonly readyCache = new Map<
+    string,
+    { expiresAt: number; value: ReadyBinding }
+  >();
+
   constructor(
     readonly deployment: PooledDeployment,
     readonly clients: ReadonlyMap<number, PublicClient>,
@@ -208,6 +235,8 @@ export class PooledAcceptance {
       revision: string,
       message: string,
     ) => void | Promise<void>,
+    private readonly nowMs: () => number = () => Date.now(),
+    private readonly readyCacheTtlMs: number = READY_CACHE_TTL_MS,
   ) {}
 
   async configuration(merchantId: Hex, record?: SignedMerchantEndpoint) {
@@ -258,6 +287,12 @@ export class PooledAcceptance {
       signed,
       now,
     );
+    if (record) {
+      const suffix = `:${merchant.merchantId.toLowerCase()}`;
+      for (const key of this.readyCache.keys()) {
+        if (key.endsWith(suffix)) this.readyCache.delete(key);
+      }
+    }
     if (!known && record) {
       const checks = await Promise.all(
         this.deployment.routes.map(
@@ -334,92 +369,35 @@ export class PooledAcceptance {
     };
   }
 
-  private async ready(route: PooledRoute, merchant: PooledMerchant) {
+  private async verifyChain(
+    route: PooledRoute,
+    client: PublicClient,
+    blockNumber: bigint,
+  ): Promise<{ name: string } | null> {
+    const cached = this.verifiedChains.get(route.chainId);
+    if (cached) return cached;
     const { coordinator, deploymentId } = this.deployment;
-    const client = this.clients.get(route.chainId);
-    if (!client || (await client.getChainId()) !== route.chainId) return null;
-    const block = await client.getBlock();
-    const blockNumber = block.number;
     const router = {
       abi: pooledAbis.PooledRouter,
       address: route.router,
       blockNumber,
     };
     const token = { abi: tokenAbi, address: route.token, blockNumber };
-    const [vault, routerDeployment, asset, coord, coordChain] =
+    const [routerDeployment, asset, coord, coordChain, name, decimals, domain] =
       await Promise.all([
-        client.readContract({
-          ...router,
-          functionName: 'merchantVault',
-          args: [merchant.merchantId],
-        }),
         client.readContract({ ...router, functionName: 'deploymentId' }),
         client.readContract({ ...router, functionName: 'token' }),
         client.readContract({ ...router, functionName: 'coordinator' }),
         client.readContract({ ...router, functionName: 'coordinatorChainId' }),
-      ]);
-    if (
-      vault === zeroAddress ||
-      routerDeployment !== deploymentId ||
-      !isAddressEqual(asset, route.token) ||
-      !isAddressEqual(coord, coordinator.address) ||
-      coordChain !== BigInt(coordinator.chainId)
-    )
-      return null;
-
-    const known = route.merchantVaults.find(
-      (v) => v.merchantId === merchant.merchantId,
-    );
-    if (
-      !known &&
-      (await client.readContract({
-        ...router,
-        functionName: 'canonicalMerchant',
-        args: [vault],
-      })) !== merchant.merchantId
-    )
-      return null;
-    if (known) {
-      const registry = {
-        abi: pooledAbis.PooledCoordinator,
-        address: coordinator.address,
-      } as const;
-      const coordClient = this.clients.get(coordinator.chainId)!;
-      const [binding, routeBinding] = await Promise.all([
-        coordClient.readContract({
-          ...registry,
-          functionName: 'merchantVaults',
-          args: [merchant.merchantId, BigInt(route.chainId)],
-        }),
-        coordClient.readContract({
-          ...registry,
-          functionName: 'routes',
-          args: [BigInt(route.chainId)],
-        }),
-      ]);
-      if (
-        !isAddressEqual(known.vault, vault) ||
-        !isAddressEqual(binding, vault) ||
-        !isAddressEqual(routeBinding[0], route.router) ||
-        !isAddressEqual(routeBinding[1], route.token)
-      )
-        return null;
-    }
-
-    const custody = { abi: vaultAbi, address: vault, blockNumber };
-    const [owner, vaultToken, vaultRouter, name, decimals, domain] =
-      await Promise.all([
-        client.readContract({ ...custody, functionName: 'owner' }),
-        client.readContract({ ...custody, functionName: 'token' }),
-        client.readContract({ ...custody, functionName: 'router' }),
         client.readContract({ ...token, functionName: 'name' }),
         client.readContract({ ...token, functionName: 'decimals' }),
         client.readContract({ ...token, functionName: 'DOMAIN_SEPARATOR' }),
       ]);
     if (
-      !isAddressEqual(owner, merchant.owner) ||
-      !isAddressEqual(vaultToken, route.token) ||
-      !isAddressEqual(vaultRouter, route.router) ||
+      routerDeployment !== deploymentId ||
+      !isAddressEqual(asset, route.token) ||
+      !isAddressEqual(coord, coordinator.address) ||
+      coordChain !== BigInt(coordinator.chainId) ||
       name !==
         (this.deployment.release === 'local-v02-001' ? 'USD Coin' : 'USDC') ||
       decimals !== 6 ||
@@ -434,9 +412,130 @@ export class PooledAcceptance {
         })
     )
       return null;
-    return {
-      vault: known?.vault ?? vault,
-      name,
+    const verified = { name };
+    this.verifiedChains.set(route.chainId, verified);
+    return verified;
+  }
+
+  private async verifyVault(
+    route: PooledRoute,
+    merchant: PooledMerchant,
+    client: PublicClient,
+    blockNumber: bigint,
+    cacheKey: string,
+  ): Promise<{ vault: Address; owner: Address } | null> {
+    const cached = this.verifiedVaults.get(cacheKey);
+    if (cached) {
+      return isAddressEqual(cached.owner, merchant.owner) ? cached : null;
+    }
+
+    const { coordinator } = this.deployment;
+    const router = {
+      abi: pooledAbis.PooledRouter,
+      address: route.router,
+      blockNumber,
+    };
+    const vault = await client.readContract({
+      ...router,
+      functionName: 'merchantVault',
+      args: [merchant.merchantId],
+    });
+    if (vault === zeroAddress) return null;
+
+    const known = route.merchantVaults.find(
+      (v) => v.merchantId === merchant.merchantId,
+    );
+    const custody = { abi: vaultAbi, address: vault, blockNumber };
+    const coordClient = known
+      ? this.clients.get(coordinator.chainId)
+      : undefined;
+    if (known && !coordClient) return null;
+
+    const registry = {
+      abi: pooledAbis.PooledCoordinator,
+      address: coordinator.address,
+    } as const;
+
+    const [bindingOk, owner, vaultToken, vaultRouter] = await Promise.all([
+      known
+        ? Promise.all([
+            coordClient!.readContract({
+              ...registry,
+              functionName: 'merchantVaults',
+              args: [merchant.merchantId, BigInt(route.chainId)],
+            }),
+            coordClient!.readContract({
+              ...registry,
+              functionName: 'routes',
+              args: [BigInt(route.chainId)],
+            }),
+          ]).then(
+            ([binding, routeBinding]) =>
+              isAddressEqual(known.vault, vault) &&
+              isAddressEqual(binding, vault) &&
+              isAddressEqual(routeBinding[0], route.router) &&
+              isAddressEqual(routeBinding[1], route.token),
+          )
+        : client
+            .readContract({
+              ...router,
+              functionName: 'canonicalMerchant',
+              args: [vault],
+            })
+            .then((canonical) => canonical === merchant.merchantId),
+      client.readContract({ ...custody, functionName: 'owner' }),
+      client.readContract({ ...custody, functionName: 'token' }),
+      client.readContract({ ...custody, functionName: 'router' }),
+    ]);
+
+    if (
+      !bindingOk ||
+      !isAddressEqual(owner, merchant.owner) ||
+      !isAddressEqual(vaultToken, route.token) ||
+      !isAddressEqual(vaultRouter, route.router)
+    )
+      return null;
+
+    const verified = { vault: known?.vault ?? vault, owner };
+    this.verifiedVaults.set(cacheKey, verified);
+    return verified;
+  }
+
+  private async ready(
+    route: PooledRoute,
+    merchant: PooledMerchant,
+  ): Promise<ReadyBinding | null> {
+    const cacheKey = `${route.chainId}:${merchant.merchantId.toLowerCase()}`;
+    const cachedReady = this.readyCache.get(cacheKey);
+    if (cachedReady && this.nowMs() < cachedReady.expiresAt) {
+      return cachedReady.value;
+    }
+
+    const client = this.clients.get(route.chainId);
+    if (!client) return null;
+    if (
+      !this.verifiedChains.has(route.chainId) &&
+      (await client.getChainId()) !== route.chainId
+    )
+      return null;
+
+    const block = await client.getBlock();
+    const blockNumber = block.number;
+    const chainMeta = await this.verifyChain(route, client, blockNumber);
+    if (!chainMeta) return null;
+
+    const verifiedVault = await this.verifyVault(
+      route,
+      merchant,
+      client,
+      blockNumber,
+      cacheKey,
+    );
+    if (!verifiedVault) return null;
+
+    const result: ReadyBinding = {
+      vault: verifiedVault.vault,
+      name: chainMeta.name,
       observation: {
         chainId: route.chainId,
         blockNumber: blockNumber.toString(),
@@ -444,6 +543,11 @@ export class PooledAcceptance {
         timestamp: block.timestamp.toString(),
       },
     };
+    this.readyCache.set(cacheKey, {
+      expiresAt: this.nowMs() + this.readyCacheTtlMs,
+      value: result,
+    });
+    return result;
   }
 }
 
@@ -455,7 +559,8 @@ export function parsePooledDeployment(json: string): PooledDeployment {
     d.protocolVersion !== '0.2' ||
     (!local &&
       d.release !== 'pooled-testnet-002' &&
-      d.release !== 'pooled-testnet-003') ||
+      d.release !== 'pooled-testnet-003' &&
+      d.release !== 'pooled-testnet-004') ||
     !isHash(d.deploymentId) ||
     d.coordinator.chainId !== (local ? 31339 : reactive.id) ||
     d.routes.length !== 2 ||
