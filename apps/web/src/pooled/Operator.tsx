@@ -9,9 +9,10 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { isAddressEqual, parseEther, type Address } from 'viem';
-import type {
-  PooledFundingView,
-  PooledTreasuryView,
+import {
+  pooledAbis,
+  type PooledFundingView,
+  type PooledTreasuryView,
 } from '@reactive402/shared/pooled';
 import {
   chainName,
@@ -104,9 +105,7 @@ function Console(context: PoolContext & { account: Address }) {
   const [snapshotChain, setSnapshotChain] = useState(d.routes[0]!.chainId);
   const coordId = d.coordinator.chainId;
   const nativeUnit = (chainId: number) =>
-    d.release === 'pooled-testnet-002' && chainId === coordId
-      ? 'lREACT'
-      : 'ETH';
+    d.release !== 'local-v02-001' && chainId === coordId ? 'lREACT' : 'ETH';
   const reserves = view?.feeReserves ?? [];
   const committed =
     view?.intents.filter(
@@ -150,25 +149,75 @@ function Console(context: PoolContext & { account: Address }) {
             : `Use the contract’s native balance to cover provider debt for ${target.target}.`;
         if (target.chainId === coordId) {
           const { coord, registry } = await coordinatorOperator(d, account);
-          if (
-            !isAddressEqual(d.coordinator.system, target.provider) ||
-            !isAddressEqual(registry.address, target.target)
-          )
+          if (!isAddressEqual(d.coordinator.system, target.provider))
             throw new Error('Coordinator funding provider changed.');
-          if (kind === 'coverDebt') {
-            const { request } = await coord.simulateContract({
-              ...registry,
-              functionName: kind,
-              account,
-            });
+          const isAutomator =
+            d.coordinator.automator !== undefined &&
+            isAddressEqual(d.coordinator.automator, target.target);
+          if (isAutomator) {
+            const automator = {
+              abi: pooledAbis.SweepAutomator,
+              address: d.coordinator.automator!,
+            } as const;
+            const [
+              boundAutomator,
+              automatorCoord,
+              automatorOperator,
+              provider,
+            ] = await Promise.all([
+              coord.readContract({ ...registry, functionName: 'automator' }),
+              coord.readContract({
+                ...automator,
+                functionName: 'coordinator',
+              }),
+              coord.readContract({
+                ...automator,
+                functionName: 'operator',
+              }),
+              coord.readContract({
+                ...automator,
+                functionName: '_SERVICE_PROVIDER',
+              }),
+            ]);
+            if (
+              !isAddressEqual(boundAutomator, automator.address) ||
+              !isAddressEqual(automatorCoord, registry.address) ||
+              !isAddressEqual(automatorOperator, account) ||
+              !isAddressEqual(provider, d.coordinator.system)
+            )
+              throw new Error(
+                'Automator funding capability or provider changed.',
+              );
+            const { request } =
+              kind === 'coverDebt'
+                ? await coord.simulateContract({
+                    ...automator,
+                    functionName: 'coverDebt',
+                    account,
+                  })
+                : await coord.simulateContract({
+                    ...automator,
+                    functionName: 'fundReserve',
+                    value,
+                    account,
+                  });
             return action.send(wallet, coordId, account, request, effect);
           }
-          const { request } = await coord.simulateContract({
-            ...registry,
-            functionName: kind,
-            value,
-            account,
-          });
+          if (!isAddressEqual(registry.address, target.target))
+            throw new Error('Coordinator funding provider changed.');
+          const { request } =
+            kind === 'coverDebt'
+              ? await coord.simulateContract({
+                  ...registry,
+                  functionName: 'coverDebt',
+                  account,
+                })
+              : await coord.simulateContract({
+                  ...registry,
+                  functionName: 'fundReserve',
+                  value,
+                  account,
+                });
           return action.send(wallet, coordId, account, request, effect);
         }
         const { rpc, router, route } = await requireRoute(d, target.chainId);

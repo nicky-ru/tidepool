@@ -77,7 +77,7 @@ function usePoolInventory(deployment: PooledDeployment) {
 }
 
 function poolReadInterval(deployment: PooledDeployment) {
-  return deployment.release === 'pooled-testnet-002' ? 12_000 : 3000;
+  return deployment.release !== 'local-v02-001' ? 12_000 : 3000;
 }
 
 export function Pools({ deployment }: PoolContext) {

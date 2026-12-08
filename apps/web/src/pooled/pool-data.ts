@@ -32,7 +32,7 @@ async function readPoolBlock<T>(
   const canonical = await rpc.getBlock({ blockNumber: block.number });
   if (canonical.hash !== block.hash)
     throw new Error('Chain history changed during the read. Refresh the pool.');
-  if (d.release === 'pooled-testnet-002') {
+  if (d.release !== 'local-v02-001') {
     const now = BigInt(Math.floor(Date.now() / 1000));
     if (
       block.timestamp + testnetHeadWindow < now ||
