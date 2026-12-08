@@ -8,11 +8,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { mnemonicToAccount } from 'viem/accounts';
-import { toHex, type Address } from 'viem';
 import {
+  createTestClient,
+  defineChain,
+  http,
+  toHex,
+  zeroAddress,
+  type Address,
+} from 'viem';
+import {
+  authorizeMerchantEndpoint,
   derivedPooledMerchant,
   merchantEndpointMessage,
   pooledAbis,
+  type SignedMerchantEndpoint,
 } from '@reactive402/shared/pooled';
 import { withPooledBrowser } from './pooled-browser-process.js';
 
@@ -151,12 +160,31 @@ await withPooledBrowser(async (f) => {
       '/api/v02/treasury-setups/' + job.jobId,
       f.appUrl,
     );
-    const id = derivedPooledMerchant(d.deploymentId, agent.address).merchantId;
+    const agentMerchant = derivedPooledMerchant(d.deploymentId, agent.address);
+    const id = agentMerchant.merchantId;
+    const agentEndpointRes = await fetch(
+      new URL(`/api/v02/merchants/${id}/endpoint`, f.appUrl),
+    );
+    assert.equal(agentEndpointRes.status, 200, 'Agent endpoint missing');
+    const signedEndpoint =
+      (await agentEndpointRes.json()) as SignedMerchantEndpoint;
+    assert.ok(signedEndpoint?.document && signedEndpoint?.signature);
+    const baseTip = await chain.reader.getBlock();
+    const wallNow = BigInt(Math.floor(Date.now() / 1000));
+    const authorizedEndpoint = await authorizeMerchantEndpoint(
+      d,
+      agentMerchant,
+      signedEndpoint,
+      baseTip.timestamp > wallNow ? baseTip.timestamp : wallNow,
+    );
+    assert.deepEqual(authorizedEndpoint.acceptedChainIds, [31337]);
+    assert.equal(authorizedEndpoint.treasury?.policyRevision, '1');
     const vault = await chain.reader.readContract({
       ...router,
       functionName: 'merchantVault',
       args: [id],
     });
+    assert.notEqual(vault, zeroAddress);
     const register = {
       abi: pooledAbis.PoolShareRegister,
       address: d.pool.shareRegister,
@@ -169,7 +197,20 @@ await withPooledBrowser(async (f) => {
         args: [agent.address],
       })) > 0n,
     );
-    await f.addBaseReceipts(vault, 10000n);
+    const lasnaUrl = f.urls.get(d.coordinator.chainId)!;
+    const lasnaTest = createTestClient({
+      chain: defineChain({
+        id: d.coordinator.chainId,
+        name: 'Local ' + d.coordinator.chainId,
+        nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+        rpcUrls: { default: { http: [lasnaUrl] } },
+      }),
+      mode: 'hardhat',
+      transport: http(lasnaUrl),
+    });
+    await lasnaTest.increaseTime({ seconds: 125 });
+    await lasnaTest.mine({ blocks: 1 });
+    await f.buyReport(id);
     const until = Date.now() + 90_000;
     while (Date.now() < until) {
       const res = await fetch(statusUrl, {
