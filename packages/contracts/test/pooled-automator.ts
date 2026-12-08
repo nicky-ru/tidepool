@@ -2,16 +2,21 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { TestContext } from 'node:test';
 import { test } from 'node:test';
 import {
+  decodeFunctionData,
   encodeAbiParameters,
   isAddressEqual,
   keccak256,
   parseEther,
   parseEventLogs,
+  toEventSelector,
   zeroAddress,
   zeroHash,
   type Address,
+  type Hex,
+  type TransactionReceipt,
 } from 'viem';
 import {
   derivedPooledMerchant,
@@ -90,8 +95,10 @@ void test('SweepAutomator scarcity pricing and hysteresis match pooled-policy.ts
 
 void test('SweepAutomator zero-operator enrollment (both orderings), event-driven Sweep, contention queue, and manual unsubscribe', async (ctx) => {
   const f = await poolFixture(ctx);
-  const [source, destination] = f.routes;
-  assert(source && destination && f.manifest.coordinator.automator);
+  const [rawSource, rawDestination] = f.routes;
+  assert(rawSource && rawDestination && f.manifest.coordinator.automator);
+  const source = rawSource;
+  const destination = rawDestination;
   const automator = await f.cc.viem.getContractAt(
     'SweepAutomator',
     f.manifest.coordinator.automator,
@@ -328,4 +335,797 @@ void test('SweepAutomator security: non-system react reverts and forged logs are
     ]),
     zeroAddress,
   );
+});
+
+async function setupAutomatorEnv(ctx: TestContext) {
+  const f = await poolFixture(ctx);
+  const [rawSource, rawDestination] = f.routes;
+  assert(rawSource && rawDestination && f.manifest.coordinator.automator);
+  const source = rawSource;
+  const destination = rawDestination;
+  const automator = await f.cc.viem.getContractAt(
+    'SweepAutomator',
+    f.manifest.coordinator.automator,
+  );
+  const mandates = await f.cc.viem.getContractAt(
+    'TreasuryMandates',
+    f.manifest.coordinator.mandates,
+  );
+
+  await f.coordinator.write.fundReserve({ value: parseEther('0.05') });
+  await automator.write.fundReserve({ value: parseEther('0.05') });
+  for (const [idx, route] of f.routes.entries()) {
+    await route.router.write.fundReserve({ value: parseEther('0.05') });
+    await f.deposit(idx, 4, 100_000_000n);
+  }
+  await f.epoch();
+
+  const expiresAt = (await f.client.getBlock()).timestamp + 3600n;
+  const makeRule = (vault: Address, recipient: Address) => ({
+    poolId: f.manifest.pool.poolId,
+    sourceChainId: BigInt(source.chainId),
+    sourceVault: vault,
+    destinationChainId: BigInt(destination.chainId),
+    destinationRecipient: recipient,
+    operatorRecipient: f.manifest.operator,
+    accumulationThreshold: 100_000n,
+    operatingFloor: 0n,
+    grossLot: 100_000n,
+    minimumNet: 99_000n,
+    maximumFee: 1_000n,
+    expiresAt,
+  });
+
+  const transferSig = toEventSelector('Transfer(address,address,uint256)');
+  const vaultCreatedSig = toEventSelector(
+    'MerchantVaultCreated(bytes32,address,address)',
+  );
+  const evidenceSig = toEventSelector(
+    'Evidence(bytes32,address,address,bytes32,uint8,bytes)',
+  );
+
+  async function relayTo(
+    target: Address,
+    route: typeof source,
+    receipt: TransactionReceipt,
+    selectors: Set<Hex>,
+  ) {
+    const out: TransactionReceipt[] = [];
+    for (const log of receipt.logs) {
+      const [a, b, c, d] = log.topics;
+      if (!a || !selectors.has(a)) continue;
+      assert(
+        log.blockHash &&
+          log.transactionHash &&
+          log.logIndex !== null &&
+          log.blockNumber !== null,
+      );
+      out.push(
+        await f.confirmed(
+          await f.system.write.relay([
+            target,
+            {
+              chainId: BigInt(route.chainId),
+              contractAddress: log.address,
+              topic0: BigInt(a),
+              topic1: BigInt(b ?? 0),
+              topic2: BigInt(c ?? 0),
+              topic3: BigInt(d ?? 0),
+              data: log.data,
+              blockNumber: log.blockNumber,
+              blockHash: BigInt(log.blockHash),
+              txHash: BigInt(log.transactionHash),
+              logIndex: BigInt(log.logIndex),
+              opCode: 1n,
+            },
+          ]),
+        ),
+      );
+    }
+    return out;
+  }
+
+  async function drainFrom(seedReceipts: TransactionReceipt[]) {
+    const queue = seedReceipts.flatMap((r) => f.requests(r));
+    for (let i = 0; i < queue.length; ++i) {
+      assert(i < 40, 'bounded automator callback convergence');
+      const q = queue[i]!;
+      const delivered = await f.deliver(q);
+      queue.push(...(await f.observe(q.route, delivered)));
+    }
+  }
+
+  async function createVaultAndRelay(accountIndex: number) {
+    const wallet = f.accounts[accountIndex]!.account;
+    const merchant = derivedPooledMerchant(
+      f.manifest.deploymentId,
+      wallet.address,
+    );
+    const created = await f.mined(
+      source.client,
+      await source.router.write.createMerchantVault({ account: wallet }),
+    );
+    const vault = parseEventLogs({
+      abi: source.router.abi,
+      eventName: 'MerchantVaultCreated',
+      logs: created.logs,
+    })[0]!.args.vault;
+    await relayTo(
+      automator.address,
+      source,
+      created,
+      new Set([vaultCreatedSig]),
+    );
+    return { wallet, merchant, vault, created };
+  }
+
+  async function advanceTime(seconds: number) {
+    for (const conn of [f.cc, source.c, destination.c]) {
+      const tc = await conn.viem.getTestClient({ mode: 'hardhat' });
+      await tc.increaseTime({ seconds });
+      await tc.mine({ blocks: 1 });
+    }
+  }
+
+  function decodeSnapshotVault(payload: Hex) {
+    const decoded = decodeFunctionData({
+      abi: source.router.abi,
+      data: payload,
+    });
+    assert.equal(decoded.functionName, 'snapshot');
+    return decoded.args[1];
+  }
+
+  return {
+    f,
+    source,
+    destination,
+    automator,
+    mandates,
+    makeRule,
+    transferSig,
+    vaultCreatedSig,
+    evidenceSig,
+    relayTo,
+    drainFrom,
+    createVaultAndRelay,
+    advanceTime,
+    decodeSnapshotVault,
+  };
+}
+
+void test('SweepAutomator enrollment emits 1 callback and tight-gas setPolicy OOG recovers via syncMerchant', async (ctx) => {
+  const env = await setupAutomatorEnv(ctx);
+  const {
+    f,
+    source,
+    destination,
+    automator,
+    mandates,
+    makeRule,
+    transferSig,
+    drainFrom,
+    createVaultAndRelay,
+    decodeSnapshotVault,
+  } = env;
+
+  // 1) Normal enrollment emits exactly 1 snapshot callback (gen=1, 0 pool callbacks)
+  const a = await createVaultAndRelay(7);
+  const policyReceipt = await f.confirmed(
+    await mandates.write.setPolicy(
+      [a.merchant.merchantId, 0n, [makeRule(a.vault, a.wallet.address)]],
+      { account: a.wallet },
+    ),
+  );
+  const reqs = f.requests(policyReceipt);
+  assert.equal(reqs.length, 1, 'setPolicy enrollment must emit 1 callback');
+  assert.equal(reqs[0]!.method, 'snapshot');
+  assert.equal(reqs[0]!.route.chainId, source.chainId);
+  assert(
+    isAddressEqual(decodeSnapshotVault(reqs[0]!.payload), a.vault),
+    'Single callback must target merchant vault only',
+  );
+  assert.equal(
+    (
+      await f.coordinator.read.observation([BigInt(source.chainId), a.vault])
+    )[3],
+    1n,
+    'Vault observation generation must remain 1',
+  );
+  await drainFrom([policyReceipt]);
+
+  // 2) Tight-gas setPolicy OOGs onPolicyUpdated (leaving vault unenrolled), then syncMerchant recovers
+  const b = await createVaultAndRelay(8);
+  const fullPolicyEst = await f.client.estimateContractGas({
+    address: mandates.address,
+    abi: mandates.abi,
+    functionName: 'setPolicy',
+    args: [b.merchant.merchantId, 0n, [makeRule(b.vault, b.wallet.address)]],
+    account: b.wallet,
+  });
+  // Estimate includes onPolicyUpdated; subtract 80k so outer setPolicy succeeds while onPolicyUpdated OOGs inside try/catch
+  const tightPolicyReceipt = await f.confirmed(
+    await mandates.write.setPolicy(
+      [b.merchant.merchantId, 0n, [makeRule(b.vault, b.wallet.address)]],
+      { account: b.wallet, gas: fullPolicyEst - 80_000n },
+    ),
+  );
+  assert.equal(f.requests(tightPolicyReceipt).length, 0);
+  assert.equal(await mandates.read.revision([b.merchant.merchantId]), 1n);
+  assert.equal(
+    await f.coordinator.read.merchantVaults([
+      b.merchant.merchantId,
+      BigInt(source.chainId),
+    ]),
+    zeroAddress,
+  );
+  assert.equal(
+    (await automator.read.trackers([BigInt(source.chainId), b.vault]))[2],
+    false,
+  );
+
+  // Permissionless syncMerchant from an unrelated account recovers enrollment & subscription
+  const stranger = f.accounts[9]!.account;
+  const syncReceipt = await f.confirmed(
+    await automator.write.syncMerchant([b.merchant.merchantId], {
+      account: stranger,
+    }),
+  );
+  const syncReqs = f.requests(syncReceipt);
+  assert.equal(syncReqs.length, 1);
+  assert.equal(syncReqs[0]!.method, 'snapshot');
+  assert(
+    isAddressEqual(
+      await f.coordinator.read.merchantVaults([
+        b.merchant.merchantId,
+        BigInt(source.chainId),
+      ]),
+      b.vault,
+    ),
+  );
+  assert.equal(
+    (await automator.read.trackers([BigInt(source.chainId), b.vault]))[2],
+    true,
+  );
+  await drainFrom([syncReceipt]);
+
+  // Verify recovered merchant sweeps autonomously on threshold mint
+  const beforeDst = await destination.token.read.balanceOf([b.wallet.address]);
+  const mintReceipt = await f.mined(
+    source.client,
+    await source.token.write.mint([b.vault, 100_000n]),
+  );
+  const relayReceipts = await env.relayTo(
+    automator.address,
+    source,
+    mintReceipt,
+    new Set([transferSig]),
+  );
+  await drainFrom(relayReceipts);
+  assert(
+    (await destination.token.read.balanceOf([b.wallet.address])) > beforeDst,
+  );
+});
+
+void test('SweepAutomator stale-pool [CB:3] handles all snapshot arrival permutations without drops or duplicate pool reconciles', async (ctx) => {
+  const env = await setupAutomatorEnv(ctx);
+  const {
+    f,
+    source,
+    destination,
+    automator,
+    mandates,
+    makeRule,
+    transferSig,
+    evidenceSig,
+    relayTo,
+    drainFrom,
+    createVaultAndRelay,
+    advanceTime,
+    decodeSnapshotVault,
+  } = env;
+
+  const m = await createVaultAndRelay(7);
+  const policyReceipt = await f.confirmed(
+    await mandates.write.setPolicy(
+      [m.merchant.merchantId, 0n, [makeRule(m.vault, m.wallet.address)]],
+      { account: m.wallet },
+    ),
+  );
+  await drainFrom([policyReceipt]);
+
+  const permutations: readonly ('merchant' | 'srcPool' | 'dstPool')[][] = [
+    ['merchant', 'srcPool', 'dstPool'],
+    ['merchant', 'dstPool', 'srcPool'],
+    ['srcPool', 'merchant', 'dstPool'],
+  ];
+
+  for (const order of permutations) {
+    // Make poolObservedAt stale (> 120s freshnessSeconds)
+    await advanceTime(125);
+
+    const beforeDst = await destination.token.read.balanceOf([
+      m.wallet.address,
+    ]);
+    const mintReceipt = await f.mined(
+      source.client,
+      await source.token.write.mint([m.vault, 100_000n]),
+    );
+    const relayReceipts = await relayTo(
+      automator.address,
+      source,
+      mintReceipt,
+      new Set([transferSig]),
+    );
+    const reqs = relayReceipts.flatMap((r) => f.requests(r));
+    assert.equal(reqs.length, 3, `[CB:3] expected for ${order.join(',')}`);
+
+    const reqByKind = new Map<
+      'merchant' | 'srcPool' | 'dstPool',
+      (typeof reqs)[number]
+    >();
+    for (const q of reqs) {
+      assert.equal(q.method, 'snapshot');
+      const v = decodeSnapshotVault(q.payload);
+      if (q.route.chainId === source.chainId && isAddressEqual(v, m.vault))
+        reqByKind.set('merchant', q);
+      else if (
+        q.route.chainId === source.chainId &&
+        isAddressEqual(v, source.poolVault)
+      )
+        reqByKind.set('srcPool', q);
+      else if (
+        q.route.chainId === destination.chainId &&
+        isAddressEqual(v, destination.poolVault)
+      )
+        reqByKind.set('dstPool', q);
+      else
+        throw new Error(`Unexpected snapshot target ${q.route.chainId}:${v}`);
+    }
+    assert.equal(reqByKind.size, 3);
+
+    const deliveredByKind = {
+      merchant: await f.deliver(reqByKind.get('merchant')!),
+      srcPool: await f.deliver(reqByKind.get('srcPool')!),
+      dstPool: await f.deliver(reqByKind.get('dstPool')!),
+    };
+    const routeByKind = {
+      merchant: source,
+      srcPool: source,
+      dstPool: destination,
+    };
+
+    const seen = new Set<string>();
+    let step3Receipts: TransactionReceipt[] = [];
+    for (let idx = 0; idx < order.length; ++idx) {
+      const kind = order[idx]!;
+      seen.add(kind);
+      const receipts = await relayTo(
+        f.coordinator.address,
+        routeByKind[kind],
+        deliveredByKind[kind],
+        new Set([evidenceSig]),
+      );
+      if (idx < 2) {
+        assert.equal(
+          receipts.flatMap((r) => f.requests(r)).length,
+          0,
+          `Intermediate snapshot ${kind} in ${order.join(',')} must fire 0 duplicate reconciles`,
+        );
+        if (seen.has('merchant')) {
+          assert(
+            (await automator.read.queueHead()) <
+              (await automator.read.queueTail()),
+            `Vault must stay queued after ${kind} in ${order.join(',')}`,
+          );
+        }
+      } else {
+        step3Receipts = receipts;
+      }
+    }
+
+    assert.equal(
+      await automator.read.queueHead(),
+      await automator.read.queueTail(),
+      `Queue must drain on final snapshot in ${order.join(',')}`,
+    );
+    assert.notEqual(
+      await f.coordinator.read.activeMatch([f.manifest.pool.poolId]),
+      zeroHash,
+    );
+    assert.equal(step3Receipts.flatMap((r) => f.requests(r)).length, 2);
+
+    await drainFrom(step3Receipts);
+    assert.equal(
+      await f.coordinator.read.activeMatch([f.manifest.pool.poolId]),
+      zeroHash,
+    );
+    assert(
+      (await destination.token.read.balanceOf([m.wallet.address])) > beforeDst,
+    );
+  }
+});
+
+void test('SweepAutomator deduplicates rapid in-flight payments and bypasses cooldown for threshold crossing after completed snapshot', async (ctx) => {
+  const env = await setupAutomatorEnv(ctx);
+  const {
+    f,
+    source,
+    destination,
+    automator,
+    mandates,
+    makeRule,
+    transferSig,
+    relayTo,
+    drainFrom,
+    createVaultAndRelay,
+    advanceTime,
+  } = env;
+
+  // 3a) Rapid payment in-flight dedup while gen-1 snapshot is pending
+  const a = await createVaultAndRelay(7);
+  const policyA = await f.confirmed(
+    await mandates.write.setPolicy(
+      [a.merchant.merchantId, 0n, [makeRule(a.vault, a.wallet.address)]],
+      { account: a.wallet },
+    ),
+  );
+  const enrollReqs = f.requests(policyA);
+  assert.equal(enrollReqs.length, 1);
+  assert.equal(
+    (
+      await f.coordinator.read.observation([BigInt(source.chainId), a.vault])
+    )[3],
+    1n,
+  );
+
+  // Payment 1 while gen-1 pending -> 0 extra callbacks
+  const p1 = await f.mined(
+    source.client,
+    await source.token.write.mint([a.vault, 50_000n]),
+  );
+  const r1 = await relayTo(
+    automator.address,
+    source,
+    p1,
+    new Set([transferSig]),
+  );
+  assert.equal(r1.flatMap((r) => f.requests(r)).length, 0);
+
+  // Payment 2 4s later while gen-1 still pending -> 0 extra callbacks, gen stays 1
+  await advanceTime(4);
+  const p2 = await f.mined(
+    source.client,
+    await source.token.write.mint([a.vault, 50_000n]),
+  );
+  const r2 = await relayTo(
+    automator.address,
+    source,
+    p2,
+    new Set([transferSig]),
+  );
+  assert.equal(r2.flatMap((r) => f.requests(r)).length, 0);
+  assert.equal(
+    (
+      await f.coordinator.read.observation([BigInt(source.chainId), a.vault])
+    )[3],
+    1n,
+  );
+
+  // Deliver pending gen-1 snapshot -> Sweep opens & finalizes for the 100k accumulated
+  const beforeDstA = await destination.token.read.balanceOf([a.wallet.address]);
+  await drainFrom([policyA]);
+  assert(
+    (await destination.token.read.balanceOf([a.wallet.address])) > beforeDstA,
+  );
+
+  // 3b) Sub-threshold -> threshold payment 1s after completed snapshot reconciles immediately
+  const b = await createVaultAndRelay(8);
+  const policyB = await f.confirmed(
+    await mandates.write.setPolicy(
+      [b.merchant.merchantId, 0n, [makeRule(b.vault, b.wallet.address)]],
+      { account: b.wallet },
+    ),
+  );
+  await drainFrom([policyB]);
+
+  const subMint = await f.mined(
+    source.client,
+    await source.token.write.mint([b.vault, 90_000n]),
+  );
+  await relayTo(automator.address, source, subMint, new Set([transferSig]));
+  // Sync sub-threshold observation so ready=true, srcCash=90k, lastReconcileAt=now
+  const syncB = await f.confirmed(
+    await automator.write.syncMerchant([b.merchant.merchantId]),
+  );
+  await drainFrom([syncB]);
+  assert.equal(
+    (
+      await f.coordinator.read.observation([BigInt(source.chainId), b.vault])
+    )[1],
+    90_000n,
+  );
+
+  // Advance only 1s (< 3s RECONCILE_COOLDOWN) and send threshold-crossing 10k payment
+  await advanceTime(1);
+  const beforeDstB = await destination.token.read.balanceOf([b.wallet.address]);
+  const crossMint = await f.mined(
+    source.client,
+    await source.token.write.mint([b.vault, 10_000n]),
+  );
+  const crossRelay = await relayTo(
+    automator.address,
+    source,
+    crossMint,
+    new Set([transferSig]),
+  );
+  const crossReqs = crossRelay.flatMap((r) => f.requests(r));
+  assert.equal(
+    crossReqs.length,
+    1,
+    'Threshold-crossing payment 1s after snapshot must trigger immediate reconcile',
+  );
+  await drainFrom(crossRelay);
+  assert(
+    (await destination.token.read.balanceOf([b.wallet.address])) > beforeDstB,
+  );
+});
+
+void test('SweepAutomator preserves mid-match incoming payment after decide(COMMIT) and opens Match 2 on MatchFinalized', async (ctx) => {
+  const env = await setupAutomatorEnv(ctx);
+  const {
+    f,
+    source,
+    destination,
+    automator,
+    mandates,
+    makeRule,
+    transferSig,
+    relayTo,
+    drainFrom,
+    createVaultAndRelay,
+  } = env;
+
+  const m = await createVaultAndRelay(7);
+  const policyReceipt = await f.confirmed(
+    await mandates.write.setPolicy(
+      [m.merchant.merchantId, 0n, [makeRule(m.vault, m.wallet.address)]],
+      { account: m.wallet },
+    ),
+  );
+  await drainFrom([policyReceipt]);
+
+  const beforeDst = await destination.token.read.balanceOf([m.wallet.address]);
+
+  // Mint 100k -> snapshot -> Match 1 opens (prepareStanding callbacks)
+  const mint1 = await f.mined(
+    source.client,
+    await source.token.write.mint([m.vault, 100_000n]),
+  );
+  const mint1Relay = await relayTo(
+    automator.address,
+    source,
+    mint1,
+    new Set([transferSig]),
+  );
+  const snapReqs = mint1Relay.flatMap((r) => f.requests(r));
+  assert.equal(snapReqs.length, 1);
+  const snapDelivered = await f.deliver(snapReqs[0]!);
+  const openReqs = await f.observe(snapReqs[0]!.route, snapDelivered);
+  assert.equal(openReqs.length, 2); // prepareStanding on source & destination
+  assert.equal(await automator.read.autoIntentNonce(), 1n);
+
+  // Deliver both prepareStanding -> coordinator emits decide(COMMIT) for source & destination
+  const decideReqs = [];
+  for (const q of openReqs) {
+    decideReqs.push(...(await f.observe(q.route, await f.deliver(q))));
+  }
+  assert.equal(decideReqs.length, 2);
+  const srcDecide = decideReqs.find((q) => q.route.chainId === source.chainId)!;
+  const dstDecide = decideReqs.find(
+    (q) => q.route.chainId === destination.chainId,
+  )!;
+
+  // Deliver source decide(COMMIT) -> emits VaultSnapshot(g=0) at snapBlock B1
+  const srcDecideDelivered = await f.deliver(srcDecide);
+  await f.observe(srcDecide.route, srcDecideDelivered);
+  assert.notEqual(
+    await f.coordinator.read.activeMatch([f.manifest.pool.poolId]),
+    zeroHash,
+  );
+
+  // Mint another 100k mid-match at block B2 > B1 -> queued with pendingIncoming preserved
+  const mint2 = await f.mined(
+    source.client,
+    await source.token.write.mint([m.vault, 100_000n]),
+  );
+  await relayTo(automator.address, source, mint2, new Set([transferSig]));
+  assert.equal(
+    (await automator.read.trackers([BigInt(source.chainId), m.vault]))[3],
+    100_000n,
+  );
+
+  // Finish Match 1: destination decide + allocateSource -> MatchFinalized triggers Match 2 reconcile!
+  const dstObserved = await f.observe(
+    dstDecide.route,
+    await f.deliver(dstDecide),
+  );
+  const afterMidMatchBalance = await destination.token.read.balanceOf([
+    m.wallet.address,
+  ]);
+  assert(afterMidMatchBalance > beforeDst);
+
+  // dstObserved contains allocateSource callback
+  for (const q of dstObserved) {
+    const d = await f.deliver(q);
+    const nextReqs = await f.observe(q.route, d);
+    assert(
+      nextReqs.length >= 1,
+      'MatchFinalized must trigger reconcile for preserved pendingIncoming',
+    );
+    for (let i = 0; i < nextReqs.length; ++i) {
+      const nq = nextReqs[i]!;
+      nextReqs.push(...(await f.observe(nq.route, await f.deliver(nq))));
+    }
+  }
+
+  assert.equal(await automator.read.autoIntentNonce(), 2n);
+  assert.equal(
+    await f.coordinator.read.activeMatch([f.manifest.pool.poolId]),
+    zeroHash,
+  );
+  assert(
+    (await destination.token.read.balanceOf([m.wallet.address])) >
+      afterMidMatchBalance,
+    'Match 2 must open and pay destination automatically',
+  );
+});
+
+void test('SweepAutomator queues on transient gating/pause with auto-drain on applyEpoch/drainQueue and never loops on permanent fee rejection', async (ctx) => {
+  const env = await setupAutomatorEnv(ctx);
+  const {
+    f,
+    source,
+    destination,
+    automator,
+    mandates,
+    makeRule,
+    transferSig,
+    relayTo,
+    drainFrom,
+    createVaultAndRelay,
+  } = env;
+
+  const m = await createVaultAndRelay(7);
+  const policyReceipt = await f.confirmed(
+    await mandates.write.setPolicy(
+      [m.merchant.merchantId, 0n, [makeRule(m.vault, m.wallet.address)]],
+      { account: m.wallet },
+    ),
+  );
+  await drainFrom([policyReceipt]);
+
+  // 5a) Epoch gating queues vault; applyEpoch auto-drains via PooledCoordinator g==0 notification
+  const closeReceipt = await f.confirmed(await f.register.write.closeEpoch());
+  await drainFrom([closeReceipt]);
+  assert.equal(await f.register.read.gated(), true);
+
+  const gatedMint = await f.mined(
+    source.client,
+    await source.token.write.mint([m.vault, 100_000n]),
+  );
+  await relayTo(automator.address, source, gatedMint, new Set([transferSig]));
+  assert(
+    (await automator.read.queueHead()) < (await automator.read.queueTail()),
+  );
+
+  const beforeGatedDst = await destination.token.read.balanceOf([
+    m.wallet.address,
+  ]);
+  const priceReceipt = await f.confirmed(await f.register.write.priceEpoch());
+  await drainFrom([priceReceipt]);
+  assert.equal(await f.register.read.gated(), false);
+  assert.equal(
+    await automator.read.queueHead(),
+    await automator.read.queueTail(),
+  );
+  assert(
+    (await destination.token.read.balanceOf([m.wallet.address])) >
+      beforeGatedDst,
+    'applyEpoch must auto-drain queued vault and open Sweep',
+  );
+
+  // 5b) Pool pause queues vault; unpause + permissionless drainQueue() opens Sweep
+  await f.confirmed(
+    await f.coordinator.write.setPaused([f.manifest.pool.poolId, true]),
+  );
+  const pausedMint = await f.mined(
+    source.client,
+    await source.token.write.mint([m.vault, 100_000n]),
+  );
+  await relayTo(automator.address, source, pausedMint, new Set([transferSig]));
+  assert(
+    (await automator.read.queueHead()) < (await automator.read.queueTail()),
+  );
+  assert.equal(
+    await f.coordinator.read.activeMatch([f.manifest.pool.poolId]),
+    zeroHash,
+  );
+
+  await f.confirmed(
+    await f.coordinator.write.setPaused([f.manifest.pool.poolId, false]),
+  );
+  const beforePausedDst = await destination.token.read.balanceOf([
+    m.wallet.address,
+  ]);
+  const drainReceipt = await f.confirmed(
+    await automator.write.drainQueue({ account: f.accounts[9]!.account }),
+  );
+  await drainFrom([drainReceipt]);
+  assert(
+    (await destination.token.read.balanceOf([m.wallet.address])) >
+      beforePausedDst,
+  );
+
+  // 5c) Permanent fee rejection (maximumFee = 1) never enqueues and never loops
+  const impossibleRule = {
+    ...makeRule(m.vault, m.wallet.address),
+    maximumFee: 1n,
+  };
+  const rev2Receipt = await f.confirmed(
+    await mandates.write.setPolicy(
+      [m.merchant.merchantId, 1n, [impossibleRule]],
+      { account: m.wallet },
+    ),
+  );
+  assert.equal(f.requests(rev2Receipt).length, 0);
+
+  const rejectMint = await f.mined(
+    source.client,
+    await source.token.write.mint([m.vault, 100_000n]),
+  );
+  const rejectRelay = await relayTo(
+    automator.address,
+    source,
+    rejectMint,
+    new Set([transferSig]),
+  );
+  await drainFrom(rejectRelay);
+  assert.equal(
+    await automator.read.queueHead(),
+    await automator.read.queueTail(),
+    'Permanent quote rejection must not enqueue vault',
+  );
+  assert.equal(
+    await f.coordinator.read.activeMatch([f.manifest.pool.poolId]),
+    zeroHash,
+  );
+  const cbBefore = await f.system.read.callbacks();
+  await f.confirmed(await automator.write.drainQueue());
+  assert.equal(await f.system.read.callbacks(), cbBefore);
+});
+
+void test('SweepAutomator unregisterRouteSubscription requires admin and unsubscribes route', async (ctx) => {
+  const { f, source, automator } = await setupAutomatorEnv(ctx);
+  const stranger = f.accounts[9]!.account;
+
+  await assert.rejects(
+    automator.write.unregisterRouteSubscription([BigInt(source.chainId)], {
+      account: stranger,
+    }),
+  );
+  await assert.rejects(automator.write.unregisterRouteSubscription([999_999n]));
+
+  const unsubBefore = await f.system.read.unsubscriptions();
+  const receipt = await f.confirmed(
+    await automator.write.unregisterRouteSubscription([BigInt(source.chainId)]),
+  );
+  assert.equal(await f.system.read.unsubscriptions(), unsubBefore + 1n);
+  const events = parseEventLogs({
+    abi: automator.abi,
+    eventName: 'RouteUnsubscribed',
+    logs: receipt.logs,
+  });
+  assert.equal(events.length, 1);
+  assert.equal(events[0]!.args.chainId, BigInt(source.chainId));
 });

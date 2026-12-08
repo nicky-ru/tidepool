@@ -627,7 +627,7 @@ contract PooledCoordinator is AbstractReactive {
         l.blockNumber,
         l.logIndex
       );
-      if (g == b.generation && b.cash.ready()) _notifyUpdate(l.chainId, vault);
+      if (!b.pending && b.cash.ready()) _notifyUpdate(l.chainId, vault);
     }
   }
   function _leg(
