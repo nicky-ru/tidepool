@@ -65,6 +65,7 @@ const adoptedRelease = 'pooled-testnet-001';
 const permissionlessReleases = [
   'pooled-testnet-002',
   'pooled-testnet-003',
+  'pooled-testnet-004',
 ] as const;
 const isPermissionlessRelease = (
   value: string,
@@ -350,10 +351,13 @@ export async function deployPooledTestnetStep(
     return verifyJournal(network, name, intent);
   }
 
+  const hasAutomator =
+    release === 'pooled-testnet-003' || release === 'pooled-testnet-004';
   const context = {
     deploymentId,
     operator,
     poolId,
+    hasAutomator,
     client,
     route,
     requireStep,
@@ -514,11 +518,10 @@ export async function deployPooledTestnetStep(
       address: coordinator.address,
       functionName: 'mandates',
     });
-    const automator =
-      release === 'pooled-testnet-003' ? await confirmed('automator') : null;
+    const automator = hasAutomator ? await confirmed('automator') : null;
     const manifest: PooledDeployment = {
       protocolVersion: '0.2',
-      release: release as 'pooled-testnet-002' | 'pooled-testnet-003',
+      release: release as (typeof permissionlessReleases)[number],
       deploymentId,
       operator,
       coordinator: {

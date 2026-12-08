@@ -9,6 +9,7 @@ import {
   maxUint256,
   parseAbiParameters,
   stringToHex,
+  zeroAddress,
   zeroHash,
   type Address,
   type Hex,
@@ -72,13 +73,16 @@ export interface ConfigurationContext {
   poolId: Hex;
   deploymentId: Hex;
   operator: Address;
+  hasAutomator: boolean;
   reserveAmount?: string | undefined;
   correctiveOwner(): Address;
   chainId(network: PooledNetwork): number;
   client(network: PooledNetwork): Promise<PooledClient>;
   confirmed(step: CreationStep): Promise<Address>;
   route(network: PaymentNetwork): { token: Address; callbackProxy: Address };
-  requireStep(step: string): Promise<{ blockNumber: bigint }>;
+  requireStep(
+    step: string,
+  ): Promise<{ blockNumber: bigint; transactionHash: Hex }>;
 }
 
 interface ConfigurationTransaction {
@@ -287,9 +291,26 @@ async function checkBinding(
   ]);
 }
 
+async function checkAutomatorRoute(
+  context: ConfigurationContext,
+  automator: Automator,
+  route: Route,
+) {
+  await context.requireStep('fund-automator-reserve');
+  const coordinator = await coordinatorContract(context);
+  await Promise.all([
+    assertRoute(coordinator, route),
+    assertFunded(automator, 'SweepAutomator'),
+  ]);
+}
+
 const snapshotEvent = getAbiItem({
   abi: pooledAbis.PooledCoordinator,
   name: 'VaultSnapshot',
+});
+const routeSubscribedEvent = getAbiItem({
+  abi: pooledAbis.SweepAutomator,
+  name: 'RouteSubscribed',
 });
 const evidenceEvent = getAbiItem({
   abi: pooledAbis.PooledRouter,
@@ -399,6 +420,18 @@ async function verifyPool(context: ConfigurationContext) {
   assertAddress(correctiveOwner, owner, 'Lasna corrective vault owner');
   assert.equal(cap, makerCap, 'LP share cap');
   await assertFunded(coordinator, 'Lasna coordinator');
+  const automator = context.hasAutomator
+    ? await automatorContract(context)
+    : undefined;
+  if (automator) {
+    assertAddress(
+      await coordinator.read.automator(),
+      automator.address,
+      'Lasna coordinator automator',
+    );
+    await assertFunded(automator, 'SweepAutomator');
+  }
+  const lasna = automator ? await context.client('lasna') : undefined;
   for (const [index, label] of (['base', 'unichain'] as const).entries()) {
     const route = await paymentRoute(context, label);
     const vault = await route.poolVault();
@@ -426,6 +459,33 @@ async function verifyPool(context: ConfigurationContext) {
       assertCorrectiveAdmission(context, route),
       assertFunded(route.router, `${label} router`),
     ]);
+    if (automator && lasna) {
+      const [floor, subscribedStep] = await Promise.all([
+        automator.read.destinationFloors([route.chainId]),
+        context.requireStep(`automator-subscribe-${label}`),
+      ]);
+      assert.equal(
+        floor,
+        inventoryFloor,
+        `${label} automator destination floor`,
+      );
+      const subscribedLogs = await lasna.getLogs({
+        address: automator.address,
+        event: routeSubscribedEvent,
+        args: { chainId: route.chainId },
+        fromBlock: subscribedStep.blockNumber,
+        toBlock: subscribedStep.blockNumber,
+        strict: true,
+      });
+      assert(
+        subscribedLogs.some(
+          (log) =>
+            log.transactionHash === subscribedStep.transactionHash &&
+            isAddressEqual(log.args.router, route.router.address),
+        ),
+        `${label} automator RouteSubscribed event missing in ${subscribedStep.transactionHash}`,
+      );
+    }
     await verifySnapshot(context, route, coordinator, vault.address, 'pool');
     await verifySnapshot(context, route, coordinator, corrective, 'corrective');
   }
@@ -496,6 +556,13 @@ export async function planConfiguration(
       method: 'setAutomator',
       args: [automator.address],
       effect: `Set SweepAutomator ${automator.address} on PooledCoordinator`,
+      check: async () => {
+        assert.equal(
+          await coordinator.read.automator(),
+          zeroAddress,
+          'SweepAutomator already set on PooledCoordinator. Reconcile the setup receipt before changing it.',
+        );
+      },
     };
   }
   if (step === 'fund-automator-reserve') {
@@ -593,6 +660,7 @@ export async function planConfiguration(
         method: 'registerRouteSubscription',
         args: [chainId],
         effect: `Subscribe SweepAutomator to MerchantVaultCreated on ${label} (${chainId})`,
+        check: () => checkAutomatorRoute(context, automator, route),
       };
     }
     case 'automator-floor-base':
@@ -604,6 +672,7 @@ export async function planConfiguration(
         method: 'setDestinationFloor',
         args: [chainId, inventoryFloor],
         effect: `Set SweepAutomator destination floor on ${label} (${chainId}) to 1 USDC`,
+        check: () => checkAutomatorRoute(context, automator, route),
       };
     }
     case 'bind-base-corrective-vault':

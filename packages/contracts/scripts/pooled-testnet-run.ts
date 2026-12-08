@@ -6,7 +6,7 @@ import { formatEther, parseEther, type Address } from 'viem';
 import { PendingPoolSnapshotError } from './pooled-testnet-configuration.js';
 import { deployPooledTestnetStep } from './pooled-testnet-deploy.js';
 
-const operatorSteps = [
+const preBindOperatorSteps = [
   'coordinator',
   'share-register',
   'base-router',
@@ -28,6 +28,9 @@ const operatorSteps = [
   'fund-coordinator-reserve',
   'base-fund-router-reserve',
   'unichain-fund-router-reserve',
+] as const;
+
+const bindOperatorSteps = [
   'bind-base-pool-vault',
   'bind-unichain-pool-vault',
   'bind-base-corrective-vault',
@@ -61,17 +64,18 @@ export async function runPooledOperatorSetup(
   hre: HardhatRuntimeEnvironment,
   { release, operator }: { release: string; operator: Address },
 ) {
-  if (release !== 'pooled-testnet-002' && release !== 'pooled-testnet-003')
+  const hasAutomator =
+    release === 'pooled-testnet-003' || release === 'pooled-testnet-004';
+  if (release !== 'pooled-testnet-002' && !hasAutomator)
     throw new Error(
-      'Use --release pooled-testnet-002 or pooled-testnet-003 for operator-setup',
+      'Use --release pooled-testnet-002, pooled-testnet-003, or pooled-testnet-004 for operator-setup',
     );
   if (!process.stdin.isTTY || !process.stdout.isTTY)
     throw new Error('Run operator-setup in an interactive terminal');
 
-  const steps =
-    release === 'pooled-testnet-003'
-      ? [...operatorSteps, ...automatorSteps]
-      : [...operatorSteps];
+  const steps = hasAutomator
+    ? [...preBindOperatorSteps, ...automatorSteps, ...bindOperatorSteps]
+    : [...preBindOperatorSteps, ...bindOperatorSteps];
   for (const [index, step] of steps.entries()) {
     console.log(`\n[${index + 1}/${steps.length}] ${step}`);
     const receipt = await deployPooledTestnetStep(hre, {

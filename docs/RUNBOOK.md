@@ -21,7 +21,7 @@ Any funded EVM account can buy a 10,000 atomic USDC (0.01 USDC) setup job on Bas
 export AGENT_ENTRY_URL=https://YOUR-HOST/api/v02/agent
 export AGENT_JOURNAL=/private/path/to/setup.sqlite
 export AGENT_REQUEST_JSON='{"floor":"0","trigger":"10000","lot":"10000","maximumFee":"100","validityHours":24}'
-export AGENT_GAS_LIMITS_JSON='{"84532":"10000000000000000","1301":"10000000000000000","5318007":"100000000000000000"}'
+export AGENT_GAS_LIMITS_JSON='{"84532":"10000000000000000","1301":"10000000000000000","5318007":"300000000000000000"}'
 export ALLOW_TESTNET_SERVICE=yes
 # Set AGENT_PRIVATE_KEY privately before running
 pnpm --filter @reactive402/merchant-api agent:setup
@@ -116,3 +116,28 @@ cast send <SHARE_REGISTER_ADDRESS> "priceEpoch()" \
   --rpc-url https://lasna-rpc.rnk.dev/ \
   --private-key "$OPERATOR_PRIVATE_KEY"
 ```
+
+---
+
+## 5. `pooled-testnet-004` deploy & post-deploy checklist
+
+### Contract deployment
+
+Deploy the v0.3 contract suite (including `SweepAutomator` on Reactive Lasna) with `REACTIVE_RPC`, `BASE_SEPOLIA_RPC`, `UNICHAIN_RPC`, `OPERATOR`, and Hardhat keystore `TESTNET_OPERATOR_PRIVATE_KEY`:
+
+```sh
+pnpm --filter @reactive402/contracts deploy:testnet --profile v0.2 \
+  --release pooled-testnet-004 --step operator-setup --broadcast
+```
+
+### Post-deploy initialization
+
+1. **Seed LP liquidity (> 1 USDC per chain) & finalize Epoch 1:**
+   - Approve and call `PoolVault.queueDeposit(amount, minimumShares)` with `amount > 1_000_000` (> 1 USDC) on **both** Base Sepolia (`84532`) and Unichain Sepolia (`1301`).
+   - Close and price Epoch 1 on `PoolShareRegister` (`closeEpoch()` → wait for Barrier callbacks → `priceEpoch()`) so pooled inventory is active and `SweepAutomator` records initial pool snapshots.
+2. **Initialize `AGENT_SERVICE_OWNER` vault & long-TTL signed endpoint:**
+   - From the `AGENT_SERVICE_OWNER` account, call `PooledRouter.createMerchantVault()` on Base Sepolia (`84532`).
+   - Sign and publish a long-TTL `SignedMerchantEndpoint` (`PUT /api/v02/merchants/<serviceMerchantId>/endpoint` with `acceptedChainIds: [84532]`, `endpointId: "report"`, and `expiresAt` far enough in the future for the deployment window) so `/api/v02/agent` onboarding fee checkouts resolve cleanly.
+3. **Vercel environment configuration (`vercel.json`):**
+   - **Never manually set `FACILITATOR_URL` on Vercel.** `vercel.json` defines a service binding from `facilitator` to `merchant` (`"env": "FACILITATOR_URL"`), so Vercel injects it automatically. Manually defining `FACILITATOR_URL` overrides the service binding.
+   - Configure shared Postgres (`DATABASE_URL` or `POSTGRES_URL`), `ALLOW_TESTNET_SERVICE=yes`, `POOLED_PERMISSIONLESS_FACILITATOR_KEY`, `SPONSOR_PRIVATE_KEY_84532`, `SPONSOR_PRIVATE_KEY_1301`, `AGENT_SERVICE_OWNER`, `AGENT_PUBLIC_BASE_URL`, and RPC URLs (`BASE_SEPOLIA_RPC`, `UNICHAIN_RPC`, `REACTIVE_RPC`).
