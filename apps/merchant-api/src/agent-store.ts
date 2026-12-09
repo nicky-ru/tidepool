@@ -49,7 +49,143 @@ export interface AgentSetupStore {
   commitStep(params: CommitAgentSetupStep): Promise<StepCommitResult>;
 }
 
-export class SqliteAgentSetupStore implements AgentSetupStore {
+export interface OnboardV1Job {
+  payment_key: string;
+  deployment: string;
+  request_hash: string;
+  merchant_id: string;
+  owner_address: string;
+  source_chain_id: number;
+  destination_chain_id: number;
+  payment_signature: string;
+  payment_requirements: string;
+  payment_receipt: string | null;
+  source_vault: string;
+  vault_tx_hash: string | null;
+  vault_already_existed: boolean;
+  vault_confirmed: boolean;
+  policy_tx_hash: string | null;
+  policy_revision: string | null;
+  policy_confirmed: boolean;
+  endpoint_published: boolean;
+  response_json: string | null;
+  status: string;
+  last_error: string | null;
+}
+
+export interface CreateOnboardV1Job {
+  paymentKey: string;
+  deploymentId: string;
+  requestHash: string;
+  merchantId: string;
+  ownerAddress: string;
+  sourceChainId: number;
+  destinationChainId: number;
+  paymentSignature: string;
+  paymentRequirements: string;
+  sourceVault: string;
+}
+
+export type UpdateOnboardV1Job = Partial<{
+  payment_receipt: string | null;
+  source_vault: string;
+  vault_tx_hash: string | null;
+  vault_already_existed: boolean;
+  vault_confirmed: boolean;
+  policy_tx_hash: string | null;
+  policy_revision: string | null;
+  policy_confirmed: boolean;
+  endpoint_published: boolean;
+  response_json: string | null;
+  status: string;
+  last_error: string | null;
+}>;
+
+export interface OnboardV1Store {
+  loadOnboardV1Job(paymentKey: string): Promise<OnboardV1Job | null>;
+  createOrGetOnboardV1Job(
+    params: CreateOnboardV1Job,
+  ): Promise<{ job: OnboardV1Job; conflict: boolean }>;
+  updateOnboardV1Job(
+    paymentKey: string,
+    patch: UpdateOnboardV1Job,
+  ): Promise<void>;
+  withRelayerLock<T>(
+    chainId: number,
+    relayerAddress: string,
+    fn: () => Promise<T>,
+  ): Promise<T>;
+}
+
+const onboardPatchFields = [
+  'payment_receipt',
+  'source_vault',
+  'vault_tx_hash',
+  'vault_already_existed',
+  'vault_confirmed',
+  'policy_tx_hash',
+  'policy_revision',
+  'policy_confirmed',
+  'endpoint_published',
+  'response_json',
+  'status',
+  'last_error',
+] as const;
+
+export function buildOnboardPatch(
+  patch: UpdateOnboardV1Job,
+  booleanAsInt: boolean,
+) {
+  const assignments: string[] = [];
+  const values: unknown[] = [];
+  for (const field of onboardPatchFields) {
+    const value = patch[field];
+    if (value === undefined) continue;
+    assignments.push(field);
+    values.push(
+      booleanAsInt && typeof value === 'boolean' ? (value ? 1 : 0) : value,
+    );
+  }
+  return { assignments, values };
+}
+
+export function normalizeOnboardV1Row(
+  row: Record<string, unknown>,
+): OnboardV1Job {
+  return {
+    ...(row as unknown as OnboardV1Job),
+    source_chain_id: Number(row.source_chain_id),
+    destination_chain_id: Number(row.destination_chain_id),
+    vault_already_existed: Boolean(row.vault_already_existed),
+    vault_confirmed: Boolean(row.vault_confirmed),
+    policy_confirmed: Boolean(row.policy_confirmed),
+    endpoint_published: Boolean(row.endpoint_published),
+  };
+}
+
+const relayerQueues = new Map<string, Promise<void>>();
+
+export async function withInProcessKeyLock<T>(
+  key: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const prev = relayerQueues.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => next);
+  relayerQueues.set(key, chained);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (relayerQueues.get(key) === chained) relayerQueues.delete(key);
+  }
+}
+
+export class SqliteAgentSetupStore implements AgentSetupStore, OnboardV1Store {
   constructor(private readonly db: DatabaseSync) {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS agent_setups(
@@ -63,7 +199,30 @@ export class SqliteAgentSetupStore implements AgentSetupStore {
       );
       CREATE INDEX IF NOT EXISTS agent_setup_receipt_scope ON agent_setups(
         deployment, json_extract(quote, '$.fee.extra.merchantId')
-      ) WHERE receipt IS NOT NULL AND json_valid(quote);`);
+      ) WHERE receipt IS NOT NULL AND json_valid(quote);
+      CREATE TABLE IF NOT EXISTS onboard_v1_jobs(
+        payment_key TEXT PRIMARY KEY,
+        deployment TEXT NOT NULL,
+        request_hash TEXT NOT NULL,
+        merchant_id TEXT NOT NULL,
+        owner_address TEXT NOT NULL,
+        source_chain_id INTEGER NOT NULL,
+        destination_chain_id INTEGER NOT NULL,
+        payment_signature TEXT NOT NULL,
+        payment_requirements TEXT NOT NULL,
+        payment_receipt TEXT,
+        source_vault TEXT NOT NULL,
+        vault_tx_hash TEXT,
+        vault_already_existed INTEGER NOT NULL DEFAULT 0,
+        vault_confirmed INTEGER NOT NULL DEFAULT 0,
+        policy_tx_hash TEXT,
+        policy_revision TEXT,
+        policy_confirmed INTEGER NOT NULL DEFAULT 0,
+        endpoint_published INTEGER NOT NULL DEFAULT 0,
+        response_json TEXT,
+        status TEXT NOT NULL,
+        last_error TEXT
+      );`);
   }
 
   async loadJob(id: string, deploymentId: string): Promise<StoredJob | null> {
@@ -163,5 +322,74 @@ export class SqliteAgentSetupStore implements AgentSetupStore {
       this.db.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  async loadOnboardV1Job(paymentKey: string): Promise<OnboardV1Job | null> {
+    const row = this.db
+      .prepare('SELECT * FROM onboard_v1_jobs WHERE payment_key=?')
+      .get(paymentKey);
+    return row ? normalizeOnboardV1Row(row as Record<string, unknown>) : null;
+  }
+
+  async createOrGetOnboardV1Job(
+    params: CreateOnboardV1Job,
+  ): Promise<{ job: OnboardV1Job; conflict: boolean }> {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare(
+          `INSERT OR IGNORE INTO onboard_v1_jobs(
+            payment_key, deployment, request_hash, merchant_id, owner_address,
+            source_chain_id, destination_chain_id, payment_signature,
+            payment_requirements, source_vault, status
+          ) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+        )
+        .run(
+          params.paymentKey,
+          params.deploymentId,
+          params.requestHash,
+          params.merchantId,
+          params.ownerAddress,
+          params.sourceChainId,
+          params.destinationChainId,
+          params.paymentSignature,
+          params.paymentRequirements,
+          params.sourceVault,
+          'payment_bound',
+        );
+      const job = (await this.loadOnboardV1Job(params.paymentKey))!;
+      this.db.exec('COMMIT');
+      const conflict =
+        job.request_hash !== params.requestHash ||
+        job.deployment !== params.deploymentId ||
+        job.payment_signature !== params.paymentSignature;
+      return { job, conflict };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  async updateOnboardV1Job(
+    paymentKey: string,
+    patch: UpdateOnboardV1Job,
+  ): Promise<void> {
+    const { assignments, values } = buildOnboardPatch(patch, true);
+    if (!assignments.length) return;
+    const setSql = assignments.map((col) => `${col}=?`).join(',');
+    this.db
+      .prepare(`UPDATE onboard_v1_jobs SET ${setSql} WHERE payment_key=?`)
+      .run(...(values as (string | number | null)[]), paymentKey);
+  }
+
+  withRelayerLock<T>(
+    chainId: number,
+    relayerAddress: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    return withInProcessKeyLock(
+      `${chainId}:${relayerAddress.toLowerCase()}`,
+      fn,
+    );
   }
 }

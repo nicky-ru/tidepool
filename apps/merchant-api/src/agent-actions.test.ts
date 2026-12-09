@@ -511,3 +511,169 @@ test('previewAgentFunding uses EIP-1559 maxFeePerGas with 25% headroom and 1.2M 
   expect(lasnaFunding?.steps).toEqual(['policy']);
   expect(lasnaFunding?.estimatedExecutionFeeWei).toBe('150000000');
 });
+
+test('v0.2 supports bidirectional 1301 -> 84532 and smart-contract destinationRecipient while preserving omitted keys', async () => {
+  const omitted = parseAgentRequest(request, [base.chainId, uni.chainId]);
+  expect('sourceChainId' in omitted).toBe(false);
+  expect('destinationChainId' in omitted).toBe(false);
+  expect('destinationRecipient' in omitted).toBe(false);
+
+  expect(() =>
+    parseAgentRequest(
+      {
+        ...request,
+        sourceChainId: uni.chainId,
+        destinationChainId: uni.chainId,
+      },
+      [base.chainId, uni.chainId],
+    ),
+  ).toThrow('Invalid Sweep corridor');
+  expect(() =>
+    parseAgentRequest({ ...request, destinationRecipient: zeroAddress }, [
+      base.chainId,
+      uni.chainId,
+    ]),
+  ).toThrow('Invalid destination recipient');
+
+  const contractRecipient = address(99);
+  const reverseRequest: AgentRequest = {
+    ...request,
+    sourceChainId: uni.chainId,
+    destinationChainId: base.chainId,
+    destinationRecipient: contractRecipient,
+  };
+  const parsed = parseAgentRequest(reverseRequest, [base.chainId, uni.chainId]);
+  expect(parsed.destinationRecipient).toBe(contractRecipient);
+
+  const dir = await mkdtemp(join(tmpdir(), 'r402-agent-rev-'));
+  dirs.push(dir);
+  const getCodeAddresses: string[] = [];
+  const uniVault = address(32);
+  const revClients = new Map(
+    [base.chainId, uni.chainId, 31339].map((chainId) => {
+      const route = deployment.routes.find((r) => r.chainId === chainId);
+      const client = {
+        getBlock: async () => ({ number: 13n, timestamp: now, hash: hash(9) }),
+        getChainId: async () => chainId,
+        getCode: async ({ address: addr }: { address: string }) => {
+          getCodeAddresses.push(addr.toLowerCase());
+          if (addr.toLowerCase() === contractRecipient.toLowerCase()) {
+            return '0x60806040';
+          }
+          return undefined;
+        },
+        getBalance: async () => 10n ** 18n,
+        getGasPrice: async () => 1n,
+        readContract: async ({ functionName }: { functionName: string }) => {
+          switch (functionName) {
+            case 'deploymentId':
+              return deployment.deploymentId;
+            case 'operator':
+              return deployment.operator;
+            case 'mandates':
+              return deployment.coordinator.mandates;
+            case 'coordinator':
+              return deployment.coordinator.address;
+            case 'coordinatorChainId':
+              return 31339n;
+            case 'poolVault':
+              return route!.poolVault;
+            case 'token':
+              return route!.token;
+            case 'router':
+              return route!.router;
+            case 'merchantVault':
+              return zeroAddress;
+            case 'balanceOf':
+              return 10n ** 18n;
+            case 'revision':
+              return 0n;
+            case 'sourceRule':
+              return [0n, { ...rule, expiresAt: 0n }];
+            default:
+              throw Error('Unexpected read ' + functionName);
+          }
+        },
+      };
+      return [chainId, client as unknown as PublicClient];
+    }),
+  );
+
+  const actions = new AgentActions(deployment, revClients, dir);
+  const plan = await actions.prepare(reverseRequest);
+  expect(plan.sourceChainId).toBe(uni.chainId);
+  expect(plan.destinationChainId).toBe(base.chainId);
+  expect(getCodeAddresses).not.toContain(contractRecipient.toLowerCase());
+
+  // v0.2 setup fee stays on Base (routes[0]) even when sourceChainId is Unichain (routes[1]).
+  const baseFunding = plan.funding?.chains.find(
+    (c) => c.chainId === base.chainId,
+  );
+  const uniFunding = plan.funding?.chains.find(
+    (c) => c.chainId === uni.chainId,
+  );
+  expect(baseFunding?.setupFeeAtomic).toBe('10000');
+  expect(uniFunding?.setupFeeAtomic).toBe('0');
+
+  const vaultStep = await actions.next(plan);
+  expect(vaultStep).toEqual({
+    kind: 'transaction',
+    step: 'vault',
+    chainId: uni.chainId,
+    to: uni.router,
+    data: encodeFunctionData({
+      abi: pooledAbis.PooledRouter,
+      functionName: 'createMerchantVault',
+    }),
+    value: '0',
+  });
+
+  const policyStep = await actions.next({ ...plan, sourceVault: uniVault });
+  expect(policyStep).toEqual({
+    kind: 'transaction',
+    step: 'policy',
+    chainId: 31339,
+    to: deployment.coordinator.mandates,
+    data: encodeFunctionData({
+      abi: pooledAbis.TreasuryMandates,
+      functionName: 'setPolicy',
+      args: [
+        merchant.merchantId,
+        0n,
+        [
+          {
+            ...rule,
+            sourceChainId: BigInt(uni.chainId),
+            sourceVault: uniVault,
+            destinationChainId: BigInt(base.chainId),
+            destinationRecipient: contractRecipient,
+            expiresAt: BigInt(plan.expiresAt),
+          },
+        ],
+      ],
+    }),
+    value: '0',
+  });
+
+  // Preferences validation allows destinationChainId = routes[0] (reverse corridor).
+  const pref = {
+    deploymentId: deployment.deploymentId,
+    merchantId: merchant.merchantId,
+    owner: wallet.address,
+    policyRevision: '1',
+    destinationChainId: base.chainId,
+    expiresAt: (now + 3600n).toString(),
+  };
+  const prefSig = await wallet.signMessage({
+    message: agentPreferenceMessage(pref),
+  });
+  await publishAgentPreference(dir, pref, prefSig);
+  const validated = await readAgentPreference(
+    dir,
+    deployment,
+    merchant,
+    1n,
+    now,
+  );
+  expect(validated?.destinationsInPreferenceOrder).toEqual([base.chainId]);
+});

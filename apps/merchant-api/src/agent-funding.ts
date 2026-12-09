@@ -28,7 +28,7 @@ export async function previewAgentFunding(
       const rpc = clients.get(chainId)!;
       const route = deployment.routes.find((r) => r.chainId === chainId);
       const lp = deposit?.chainId === chainId ? deposit : undefined;
-      const fee = chainId === plan.sourceChainId ? 10000n : 0n;
+      const fee = chainId === deployment.routes[0]!.chainId ? 10000n : 0n;
       const principal = BigInt(lp?.amount ?? 0);
       const usdc = fee + principal;
       const steps: (keyof typeof measuredGas)[] = [];

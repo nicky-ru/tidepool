@@ -31,10 +31,11 @@ import {
   type SetupQuote,
 } from './agent-checkout.js';
 import { agentPreferenceMessage } from './agent-preferences.js';
-import type {
-  AgentPlan,
-  AgentRequest as RequestedSetup,
-  AgentAction,
+import {
+  resolveAgentRequestRoutes,
+  type AgentPlan,
+  type AgentRequest as RequestedSetup,
+  type AgentAction,
 } from './agent-actions.js';
 
 interface Discovery {
@@ -194,6 +195,10 @@ export async function runSetup() {
       const base = deployment.routes.find((r) =>
         [31337, 84532].includes(r.chainId),
       );
+      const {
+        sourceRoute: expectedSource,
+        destinationRoute: expectedDestination,
+      } = resolveAgentRequestRoutes(deployment, request);
       if (
         !base ||
         d.fee.chainId !== base.chainId ||
@@ -201,6 +206,8 @@ export async function runSetup() {
         setupQuoteId(terms, preview.plan) !== id ||
         terms.deploymentId !== deployment.deploymentId ||
         !isDeepStrictEqual(terms.request, request) ||
+        preview.plan.sourceChainId !== expectedSource.chainId ||
+        preview.plan.destinationChainId !== expectedDestination.chainId ||
         Date.now() / 1000 >= terms.expiresAt ||
         !Number.isSafeInteger(terms.expiresAt) ||
         terms.fee.maxTimeoutSeconds !== 300 ||
@@ -356,12 +363,8 @@ export async function runSetup() {
           state.deployment.deploymentId,
           account.address,
         );
-        const source = state.deployment.routes.find((r) =>
-          [84532, 31337].includes(r.chainId),
-        )!;
-        const destination = state.deployment.routes.find((r) =>
-          [1301, 31338].includes(r.chainId),
-        )!;
+        const { sourceRoute: source, destinationRoute: destination } =
+          resolveAgentRequestRoutes(state.deployment, request);
         let msg: string;
         if (action.step === 'preferences') {
           msg = agentPreferenceMessage({

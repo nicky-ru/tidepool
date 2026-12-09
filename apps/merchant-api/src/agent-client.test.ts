@@ -606,3 +606,32 @@ test('runSetup verifies, signs, and submits preferences and endpoint steps and r
     rmSync(dir, { recursive: true });
   }
 });
+
+test('checkAgentTransaction supports reverse 31338 -> 31337 corridor and custom destinationRecipient', async () => {
+  const contractRecipient = address(99);
+  const reverseRequest = {
+    ...terms,
+    owner,
+    sourceChainId: 31338,
+    destinationChainId: 31337,
+    destinationRecipient: contractRecipient,
+  };
+  await checkAgentTransaction(
+    deployment,
+    reverseRequest,
+    {
+      kind: 'transaction',
+      step: 'vault',
+      chainId: 31338,
+      to: routes[1]!.router,
+      data: encodeFunctionData({
+        abi: pooledAbis.PooledRouter,
+        functionName: 'createMerchantVault',
+      }),
+      value: '0',
+    },
+    0n,
+    0n,
+    {},
+  );
+});

@@ -137,6 +137,9 @@ const preview = {
     lot: amount,
     maximumFee: amount,
     validityHours: { type: 'integer', minimum: 1, maximum: 72 },
+    sourceChainId: { type: 'integer' },
+    destinationChainId: { type: 'integer' },
+    destinationRecipient: { type: 'string', pattern: '^0x[0-9a-fA-F]{40}$' },
     deposit: {
       type: 'object',
       required: ['chainId', 'amount', 'minimumShares'],

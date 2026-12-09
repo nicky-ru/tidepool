@@ -12,6 +12,7 @@ import {
 import { pooledMerchantApp } from './pooled-payments.js';
 import { FileEndpointStore, mountPooledEndpoints } from './pooled-endpoints.js';
 import { SqliteResourceStore } from './index.js';
+import { mountV1Api } from './v1-onboard.js';
 const { deployment, clients, keys, dynamicKey, loadEndpoint } =
   await pooledServiceEnvironment(process.env, (path) => readFile(path, 'utf8'));
 const facilitatorUrl = process.env.FACILITATOR_URL ?? 'http://127.0.0.1:3002';
@@ -36,11 +37,12 @@ const agent = express();
 mountAgentDiscovery(agent, deployment, clients);
 const endpointDir = process.env.POOLED_ENDPOINT_DIRECTORY;
 const endpointStore = endpointDir ? new FileEndpointStore(endpointDir) : null;
+const setupStore = new SqliteAgentSetupStore(store.db);
 if (endpointStore) {
   mountAgentApi(agent, {
     deployment,
     clients,
-    setupStore: new SqliteAgentSetupStore(store.db),
+    setupStore,
     preferenceStore: new FileAgentPreferenceStore(endpointDir!),
     endpointStore,
     facilitatorUrl,
@@ -53,6 +55,15 @@ if (endpointStore) {
   });
 }
 app.use('/api/v02', agent);
+mountV1Api(app, {
+  deployment,
+  clients,
+  acceptance,
+  endpointStore,
+  onboardStore: setupStore,
+  facilitatorUrl,
+  dynamicKey,
+});
 const closeEndpoints = mountPooledEndpoints(
   app,
   acceptance,
