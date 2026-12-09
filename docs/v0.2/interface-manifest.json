@@ -59,7 +59,7 @@
     "replenishment": ["deploymentId", "poolId", "replenishmentId"],
     "observedLog": ["deploymentId", "chainId", "transactionHash", "logIndex"],
     "participantRule": "Merchant ownership and an LP position may resolve to the same participant and wallet. Neither assignment grants the other's asset permissions.",
-    "factoryMerchantRule": "The router derives both merchantId and participantId as keccak256(abi.encode(deploymentId, owner)). Each route allows one factory vault per identity. Router custody is separate from the coordinator’s Sweep enrollment."
+    "factoryMerchantRule": "The router derives both merchantId and participantId as keccak256(abi.encode(deploymentId, owner)) and deploys each canonical Vault via CREATE2 using salt merchantId through createMerchantVault() or createMerchantVaultFor(owner) (precomputable via predictMerchantVault(owner)). Each route allows one factory vault per identity. Router custody is separate from the coordinator’s Sweep enrollment."
   },
   "records": {
     "Participant": {
@@ -386,11 +386,49 @@
       "check": "Validate the registered source owner and rederive quoteTermsDigest from exact terms. Use the EIP-712 digest as authorizationDigest. Merchant ID is zero only for kind CORRECTIVE. Relayers may submit the signed intent and matching terms to the coordinator, without acquiring custody powers. A changed manual quote requires a new signature."
     },
     "acceptanceAndPolicy": {
-      "mechanism": "EVM transaction with explicit merchant scope and expected prior revision",
+      "mechanism": "EVM transaction (or relayer-submitted EIP-712 setPolicyBySig) with explicit merchant scope and expected prior revision",
       "chain": "Coordinator chain",
       "wallet": "Merchant owner",
       "to": "Coordinator acceptance or policy entry point, respectively",
       "check": "Bind deployment, merchant, revision, destinations, limits and validity. Standing intents are generated from authenticated authoritative policy state, with unique source-vault nonces and no facilitator authority."
+    },
+    "policySignature": {
+      "mechanism": "EIP-712 typed data submitted via TreasuryMandates.setPolicyBySig",
+      "chain": "Coordinator chain",
+      "wallet": "Merchant owner (or derived owner before enrollment)",
+      "domain": {
+        "name": "Reactive402 Treasury Mandates",
+        "version": "2",
+        "chainId": "coordinatorChainId",
+        "verifyingContract": "TreasuryMandates"
+      },
+      "primaryType": "SetPolicy",
+      "orderedFields": [
+        ["deploymentId", "bytes32"],
+        ["merchant", "bytes32"],
+        ["expectedRevision", "uint256"],
+        ["rules", "SourceRule[]"],
+        ["deadline", "uint256"]
+      ],
+      "sourceRuleFields": [
+        ["poolId", "bytes32"],
+        ["sourceChainId", "uint256"],
+        ["sourceVault", "address"],
+        ["destinationChainId", "uint256"],
+        ["destinationRecipient", "address"],
+        ["operatorRecipient", "address"],
+        ["accumulationThreshold", "uint256"],
+        ["operatingFloor", "uint256"],
+        ["grossLot", "uint256"],
+        ["minimumNet", "uint256"],
+        ["maximumFee", "uint256"],
+        ["expiresAt", "uint256"]
+      ],
+      "views": [
+        "domainSeparator()",
+        "policyDigest(bytes32,uint256,SourceRule[],uint256)"
+      ],
+      "check": "Require deadline > block.timestamp, verify ECDSA recovery against policyDigest (using domainSeparator and deploymentId), enforce expectedRevision == revision[merchant] before incrementing revision, and delegate to shared policy validation. Relayers may submit without acquiring custody or policy override powers."
     },
     "merchantWithdrawal": {
       "mechanism": "EVM transaction",

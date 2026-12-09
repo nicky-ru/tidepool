@@ -4958,6 +4958,25 @@ export const pooledAbis = {
       "inputs": [
         {
           "internalType": "address",
+          "name": "owner",
+          "type": "address"
+        }
+      ],
+      "name": "createMerchantVaultFor",
+      "outputs": [
+        {
+          "internalType": "address",
+          "name": "vault",
+          "type": "address"
+        }
+      ],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "address",
           "name": "sender",
           "type": "address"
         },
@@ -5319,6 +5338,25 @@ export const pooledAbis = {
         }
       ],
       "name": "poolVault",
+      "outputs": [
+        {
+          "internalType": "address",
+          "name": "",
+          "type": "address"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "address",
+          "name": "owner",
+          "type": "address"
+        }
+      ],
+      "name": "predictMerchantVault",
       "outputs": [
         {
           "internalType": "address",
@@ -7325,6 +7363,32 @@ export const pooledAbis = {
       "type": "event"
     },
     {
+      "inputs": [],
+      "name": "SET_POLICY_TYPEHASH",
+      "outputs": [
+        {
+          "internalType": "bytes32",
+          "name": "",
+          "type": "bytes32"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "SOURCE_RULE_TYPEHASH",
+      "outputs": [
+        {
+          "internalType": "bytes32",
+          "name": "",
+          "type": "bytes32"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
       "inputs": [
         {
           "internalType": "bytes32",
@@ -7361,6 +7425,115 @@ export const pooledAbis = {
           "internalType": "address",
           "name": "",
           "type": "address"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "domainSeparator",
+      "outputs": [
+        {
+          "internalType": "bytes32",
+          "name": "",
+          "type": "bytes32"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "bytes32",
+          "name": "merchant",
+          "type": "bytes32"
+        },
+        {
+          "internalType": "uint256",
+          "name": "expectedRevision",
+          "type": "uint256"
+        },
+        {
+          "components": [
+            {
+              "internalType": "bytes32",
+              "name": "poolId",
+              "type": "bytes32"
+            },
+            {
+              "internalType": "uint256",
+              "name": "sourceChainId",
+              "type": "uint256"
+            },
+            {
+              "internalType": "address",
+              "name": "sourceVault",
+              "type": "address"
+            },
+            {
+              "internalType": "uint256",
+              "name": "destinationChainId",
+              "type": "uint256"
+            },
+            {
+              "internalType": "address",
+              "name": "destinationRecipient",
+              "type": "address"
+            },
+            {
+              "internalType": "address",
+              "name": "operatorRecipient",
+              "type": "address"
+            },
+            {
+              "internalType": "uint256",
+              "name": "accumulationThreshold",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "operatingFloor",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "grossLot",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "minimumNet",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "maximumFee",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "expiresAt",
+              "type": "uint256"
+            }
+          ],
+          "internalType": "struct TreasuryMandates.SourceRule[]",
+          "name": "update",
+          "type": "tuple[]"
+        },
+        {
+          "internalType": "uint256",
+          "name": "deadline",
+          "type": "uint256"
+        }
+      ],
+      "name": "policyDigest",
+      "outputs": [
+        {
+          "internalType": "bytes32",
+          "name": "",
+          "type": "bytes32"
         }
       ],
       "stateMutability": "view",
@@ -7466,6 +7639,101 @@ export const pooledAbis = {
         }
       ],
       "name": "setPolicy",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "bytes32",
+          "name": "merchant",
+          "type": "bytes32"
+        },
+        {
+          "internalType": "uint256",
+          "name": "expectedRevision",
+          "type": "uint256"
+        },
+        {
+          "components": [
+            {
+              "internalType": "bytes32",
+              "name": "poolId",
+              "type": "bytes32"
+            },
+            {
+              "internalType": "uint256",
+              "name": "sourceChainId",
+              "type": "uint256"
+            },
+            {
+              "internalType": "address",
+              "name": "sourceVault",
+              "type": "address"
+            },
+            {
+              "internalType": "uint256",
+              "name": "destinationChainId",
+              "type": "uint256"
+            },
+            {
+              "internalType": "address",
+              "name": "destinationRecipient",
+              "type": "address"
+            },
+            {
+              "internalType": "address",
+              "name": "operatorRecipient",
+              "type": "address"
+            },
+            {
+              "internalType": "uint256",
+              "name": "accumulationThreshold",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "operatingFloor",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "grossLot",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "minimumNet",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "maximumFee",
+              "type": "uint256"
+            },
+            {
+              "internalType": "uint256",
+              "name": "expiresAt",
+              "type": "uint256"
+            }
+          ],
+          "internalType": "struct TreasuryMandates.SourceRule[]",
+          "name": "update",
+          "type": "tuple[]"
+        },
+        {
+          "internalType": "uint256",
+          "name": "deadline",
+          "type": "uint256"
+        },
+        {
+          "internalType": "bytes",
+          "name": "signature",
+          "type": "bytes"
+        }
+      ],
+      "name": "setPolicyBySig",
       "outputs": [],
       "stateMutability": "nonpayable",
       "type": "function"
