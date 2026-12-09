@@ -18,7 +18,7 @@ import {
 import { baseSepolia, reactiveTestnet, unichainSepolia } from 'viem/chains';
 import { PURCHASE_AMOUNT } from '../protocol.js';
 import { pooledAbis } from './abis.js';
-import rawTestnetDeployment from './pooled-testnet-003.json' with { type: 'json' };
+import rawTestnetDeployment from './pooled-testnet-004.json' with { type: 'json' };
 
 export interface PooledMerchant {
   merchantId: Hex;

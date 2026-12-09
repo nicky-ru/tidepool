@@ -153,7 +153,7 @@ test('discovery cannot relabel a public chain as local or redirect local signers
       pooledTestnetDeployment,
       'https://tidepool.example/api/v02/agent',
     ).release,
-  ).toBe('pooled-testnet-003');
+  ).toBe('pooled-testnet-004');
   expect(() =>
     checkedDeployment(
       {

@@ -39,7 +39,7 @@ export interface SignedStep {
   maximumCost: string;
 }
 // Public signing targets are pinned to the canonical pooledTestnetDeployment
-// (pooled-testnet-003) exported by @reactive402/shared/pooled.
+// (pooled-testnet-004) exported by @reactive402/shared/pooled.
 export function checkedDeployment(manifest: unknown, entry: string) {
   const d = parsePooledDeployment(JSON.stringify(manifest));
   if (d.release === 'local-v02-001') {
