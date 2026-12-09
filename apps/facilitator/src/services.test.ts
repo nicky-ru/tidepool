@@ -14,7 +14,7 @@ import type { PaymentRequirements } from '@x402/core/types';
 import { fixture } from '@reactive402/testkit';
 import { paymentOptions } from '@reactive402/shared';
 import { createFacilitatorApp } from './index.js';
-import { FacilitatorEngine } from './engine.js';
+import { FacilitatorEngine, pooledServiceEndpoints } from './engine.js';
 import { SqliteCoordinationStore, paymentIdentity } from './store.js';
 import {
   DurableBroadcaster,
@@ -475,4 +475,303 @@ test('verify classifies route validation failures as route_not_admitted and surf
   expect(await dbTimeout.json()).toMatchObject({
     error: 'payment_unavailable',
   });
+});
+
+test('dynamic pricing admits bounded amounts/endpoints and rejects out-of-bounds, disallowed, and legacy fixed routes', async () => {
+  const { store } = db();
+  const s = fixture();
+  s.config.fetchedAt = Date.now();
+  const baseRoute = paymentOptions(s.config, Date.now())[0]!;
+  const dynamicMerchant = `0x${'61'.repeat(32)}` as const;
+  const fixedMerchant = `0x${'62'.repeat(32)}` as const;
+  const deploymentId = `0x${'63'.repeat(32)}` as const;
+  const scope = (option: PaymentRequirements, merchantId: Hex) => ({
+    ...option,
+    extra: {
+      ...option.extra,
+      merchantId,
+      deploymentId,
+      endpointId: 'report',
+    },
+  });
+  const dynamicRoute = scope(baseRoute, dynamicMerchant);
+  const fixedRoute = scope(baseRoute, fixedMerchant);
+  const net = transport();
+  const broadcaster = new DurableBroadcaster(
+    store,
+    84532,
+    testSponsor.address,
+    net.raw,
+  );
+  const engine = new FacilitatorEngine(
+    store,
+    async () => {
+      throw new Error('Legacy registry is disabled');
+    },
+    [
+      {
+        network: baseRoute.network,
+        signer: (key) =>
+          durableSigner(reads(baseRoute.asset as Hex), broadcaster, key),
+      },
+    ],
+    Date.now,
+    {
+      deploymentId,
+      routes: async (id) =>
+        id === dynamicMerchant ? [dynamicRoute] : [fixedRoute],
+      resolve: async (id) =>
+        id === dynamicMerchant
+          ? {
+              accepts: [dynamicRoute],
+              pricing: {
+                allowDynamicPricing: true,
+                minAmount: '10000',
+                maxAmount: '500000',
+                allowedEndpoints: ['signal', 'brief'],
+              },
+            }
+          : { accepts: [fixedRoute], pricing: { allowDynamicPricing: false } },
+    },
+  );
+
+  const verifyCase = async (
+    merchantId: Hex,
+    base: PaymentRequirements,
+    patch: Partial<PaymentRequirements> & { endpointId?: string },
+  ) => {
+    const { endpointId, ...rest } = patch;
+    const req: PaymentRequirements = {
+      ...base,
+      ...rest,
+      extra: {
+        ...base.extra,
+        ...(endpointId !== undefined ? { endpointId } : {}),
+      },
+    };
+    const payload = await signedTestPayment(req);
+    return { req, payload, res: await engine.verify(payload, req, merchantId) };
+  };
+
+  // Admitted dynamic pricing requests (50000 on 'signal', 250000 on 'brief', and tighter timeout)
+  const signal = await verifyCase(dynamicMerchant, dynamicRoute, {
+    endpointId: 'signal',
+    amount: '50000',
+    maxTimeoutSeconds: 60,
+  });
+  expect(signal.res.isValid).toBe(true);
+  expect(
+    (await engine.settle(signal.payload, signal.req, dynamicMerchant)).success,
+  ).toBe(true);
+
+  const brief = await verifyCase(dynamicMerchant, dynamicRoute, {
+    endpointId: 'brief',
+    amount: '250000',
+  });
+  expect(brief.res.isValid).toBe(true);
+
+  // Default route still admitted even when not listed in allowedEndpoints
+  expect(
+    (await verifyCase(dynamicMerchant, dynamicRoute, {})).res.isValid,
+  ).toBe(true);
+
+  // Out-of-bounds (< minAmount, > maxAmount, zero) and invalid/disallowed endpoints -> route_not_admitted
+  for (const rejected of [
+    { endpointId: 'signal', amount: '9999' },
+    { endpointId: 'brief', amount: '500001' },
+    { endpointId: 'signal', amount: '0' },
+    { endpointId: 'other-endpoint', amount: '50000' },
+    { endpointId: '../bad', amount: '50000' },
+    { endpointId: 'signal', amount: '50000', maxTimeoutSeconds: 301 },
+    { endpointId: 'signal', amount: '50000', maxTimeoutSeconds: 0 },
+  ]) {
+    expect(
+      (await verifyCase(dynamicMerchant, dynamicRoute, rejected)).res,
+    ).toEqual({
+      isValid: false,
+      invalidReason: 'route_not_admitted',
+    });
+  }
+
+  // Legacy fixed 'report' merchant rejects dynamic amounts, endpoints, and altered timeouts
+  for (const rejected of [
+    { endpointId: 'signal', amount: '50000' },
+    { endpointId: 'report', amount: '50000' },
+    { endpointId: 'v1-onboard', amount: '100000' },
+    { maxTimeoutSeconds: 60 },
+  ]) {
+    expect((await verifyCase(fixedMerchant, fixedRoute, rejected)).res).toEqual(
+      {
+        isValid: false,
+        invalidReason: 'route_not_admitted',
+      },
+    );
+  }
+  expect((await verifyCase(fixedMerchant, fixedRoute, {})).res.isValid).toBe(
+    true,
+  );
+});
+
+test('serviceEndpoints admits v1-onboard (100000) on both Base and Unichain for serviceMerchantId only', async () => {
+  const { store } = db();
+  const s = fixture();
+  s.config.fetchedAt = Date.now();
+  const options = paymentOptions(s.config, Date.now());
+  const baseRoute = options.find((o) => o.network === 'eip155:84532')!;
+  const unichainRoute = options.find((o) => o.network === 'eip155:1301')!;
+  const deploymentId = `0x${'71'.repeat(32)}` as const;
+  const serviceOwner = testSponsor.address;
+  const otherMerchant = `0x${'72'.repeat(32)}` as const;
+
+  const testnetEndpoints = pooledServiceEndpoints(
+    {
+      deploymentId,
+      routes: [{ chainId: 84532 } as never, { chainId: 1301 } as never],
+    },
+    serviceOwner,
+  )!;
+  expect(testnetEndpoints).toHaveLength(2);
+  expect(testnetEndpoints[0]).toMatchObject({
+    endpointId: 'treasury-setup',
+    amount: '10000',
+    networks: ['eip155:84532'],
+  });
+  expect(testnetEndpoints[1]).toMatchObject({
+    endpointId: 'v1-onboard',
+    amount: '100000',
+    networks: ['eip155:84532', 'eip155:1301'],
+  });
+  const localEndpoints = pooledServiceEndpoints(
+    {
+      deploymentId,
+      routes: [{ chainId: 31337 } as never, { chainId: 31338 } as never],
+    },
+    serviceOwner,
+  )!;
+  expect(localEndpoints[0]!.networks).toEqual(['eip155:31337']);
+  expect(localEndpoints[1]!.networks).toEqual(['eip155:31337', 'eip155:31338']);
+  expect(
+    pooledServiceEndpoints(
+      { deploymentId, routes: [{ chainId: 84532 } as never] },
+      undefined,
+    ),
+  ).toBeUndefined();
+
+  const serviceMerchantId = testnetEndpoints[0]!.merchantId as Hex;
+  const scope = (option: PaymentRequirements, merchantId: Hex) => ({
+    ...option,
+    extra: { ...option.extra, merchantId, deploymentId, endpointId: 'report' },
+  });
+  const serviceBase = scope(baseRoute, serviceMerchantId);
+  const serviceUnichain = scope(unichainRoute, serviceMerchantId);
+  const otherBase = scope(baseRoute, otherMerchant);
+  const otherUnichain = scope(unichainRoute, otherMerchant);
+
+  const net = transport();
+  const baseBroadcaster = new DurableBroadcaster(
+    store,
+    84532,
+    testSponsor.address,
+    net.raw,
+  );
+  const unichainBroadcaster = new DurableBroadcaster(
+    store,
+    1301,
+    testSponsor.address,
+    net.raw,
+  );
+  const engine = new FacilitatorEngine(
+    store,
+    async () => {
+      throw new Error('Legacy registry is disabled');
+    },
+    [
+      {
+        network: 'eip155:84532',
+        signer: (key) =>
+          durableSigner(reads(baseRoute.asset as Hex), baseBroadcaster, key),
+      },
+      {
+        network: 'eip155:1301',
+        signer: (key) =>
+          durableSigner(
+            reads(unichainRoute.asset as Hex),
+            unichainBroadcaster,
+            key,
+          ),
+      },
+    ],
+    Date.now,
+    {
+      deploymentId,
+      routes: async (id) =>
+        id === serviceMerchantId
+          ? [serviceBase, serviceUnichain]
+          : [otherBase, otherUnichain],
+      serviceEndpoints: testnetEndpoints,
+    },
+  );
+
+  const checkService = async (
+    merchantId: Hex,
+    base: PaymentRequirements,
+    endpointId: string,
+    amount: string,
+  ) => {
+    const req: PaymentRequirements = {
+      ...base,
+      amount,
+      extra: { ...base.extra, endpointId },
+    };
+    return engine.verify(await signedTestPayment(req), req, merchantId);
+  };
+
+  // v1-onboard (100000) admitted on BOTH Base and Unichain for serviceMerchantId
+  expect(
+    (await checkService(serviceMerchantId, serviceBase, 'v1-onboard', '100000'))
+      .isValid,
+  ).toBe(true);
+  expect(
+    (
+      await checkService(
+        serviceMerchantId,
+        serviceUnichain,
+        'v1-onboard',
+        '100000',
+      )
+    ).isValid,
+  ).toBe(true);
+  // treasury-setup (10000) admitted on Base only
+  expect(
+    (
+      await checkService(
+        serviceMerchantId,
+        serviceBase,
+        'treasury-setup',
+        '10000',
+      )
+    ).isValid,
+  ).toBe(true);
+  expect(
+    await checkService(
+      serviceMerchantId,
+      serviceUnichain,
+      'treasury-setup',
+      '10000',
+    ),
+  ).toEqual({ isValid: false, invalidReason: 'route_not_admitted' });
+
+  // Wrong amounts / wrong endpoints / wrong merchant rejected
+  for (const [merchant, route, endpointId, amount] of [
+    [serviceMerchantId, serviceBase, 'v1-onboard', '10000'],
+    [serviceMerchantId, serviceUnichain, 'v1-onboard', '50000'],
+    [serviceMerchantId, serviceBase, 'other-service', '100000'],
+    [otherMerchant, otherBase, 'v1-onboard', '100000'],
+    [otherMerchant, otherUnichain, 'v1-onboard', '100000'],
+  ] as const) {
+    expect(await checkService(merchant, route, endpointId, amount)).toEqual({
+      isValid: false,
+      invalidReason: 'route_not_admitted',
+    });
+  }
 });

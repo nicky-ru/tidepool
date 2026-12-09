@@ -1,11 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import {
   acceptanceRevisionJournal,
-  derivedPooledMerchant,
   PooledAcceptance,
   pooledServiceEnvironment,
 } from '@reactive402/shared/pooled';
-import { getAddress, type Hex } from 'viem';
+import { type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import {
   createFacilitatorApp,
@@ -13,6 +12,7 @@ import {
   SqliteCoordinationStore,
   makeViemNetworkSigner,
 } from './index.js';
+import { pooledServiceEndpoints } from './engine.js';
 
 function sponsor(chainId: number) {
   const key = process.env[`SPONSOR_PRIVATE_KEY_${chainId}`];
@@ -58,18 +58,11 @@ const app = createFacilitatorApp(
     {
       deploymentId: deployment.deploymentId,
       routes: async (id) => (await acceptance.read(id)).accepts,
-      setupService: process.env.AGENT_SERVICE_OWNER
-        ? {
-            merchantId: derivedPooledMerchant(
-              deployment.deploymentId,
-              getAddress(process.env.AGENT_SERVICE_OWNER),
-            ).merchantId,
-            network:
-              deployment.release === 'local-v02-001'
-                ? 'eip155:31337'
-                : 'eip155:84532',
-          }
-        : undefined,
+      resolve: (id) => acceptance.read(id),
+      serviceEndpoints: pooledServiceEndpoints(
+        deployment,
+        process.env.AGENT_SERVICE_OWNER,
+      ),
     },
   ),
   keys,

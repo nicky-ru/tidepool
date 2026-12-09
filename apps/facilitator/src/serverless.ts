@@ -1,13 +1,11 @@
 import express, { type Express } from 'express';
 import {
-  derivedPooledMerchant,
   PooledAcceptance,
   pooledTestnetChains,
   pooledTestnetDeployment,
 } from '@reactive402/shared/pooled';
 import {
   createPublicClient,
-  getAddress,
   http,
   type Chain,
   type Hex,
@@ -20,6 +18,7 @@ import {
   FacilitatorEngine,
   makeViemNetworkSigner,
 } from './index.js';
+import { pooledServiceEndpoints } from './engine.js';
 import { PostgresCoordinationStore } from './pg-store.js';
 
 function rpcUrlForChain(chainId: number): string {
@@ -108,15 +107,11 @@ function buildHostedFacilitator(): Express {
       {
         deploymentId: deployment.deploymentId,
         routes: async (id) => (await acceptance.read(id)).accepts,
-        setupService: process.env.AGENT_SERVICE_OWNER
-          ? {
-              merchantId: derivedPooledMerchant(
-                deployment.deploymentId,
-                getAddress(process.env.AGENT_SERVICE_OWNER),
-              ).merchantId,
-              network: 'eip155:84532',
-            }
-          : undefined,
+        resolve: (id) => acceptance.read(id),
+        serviceEndpoints: pooledServiceEndpoints(
+          deployment,
+          process.env.AGENT_SERVICE_OWNER,
+        ),
       },
     ),
     new Map(),
