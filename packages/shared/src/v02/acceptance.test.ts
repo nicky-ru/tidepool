@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   domainSeparator,
+  encodeAbiParameters,
+  encodePacked,
+  hashTypedData,
+  keccak256,
+  stringToHex,
   zeroAddress,
   type Address,
   type Hex,
@@ -8,14 +13,19 @@ import {
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import {
+  authorizeMerchantEndpoint,
   derivedPooledMerchant,
+  isPositiveUint256,
+  isValidEndpointId,
   merchantEndpointMessage,
   parsePooledDeployment,
   PooledAcceptance,
+  type EndpointPricingPolicy,
   type MerchantEndpoint,
   type PooledDeployment,
   type SignedMerchantEndpoint,
 } from './acceptance.js';
+import { setPolicyTypedData, type MandateSourceRule } from './index.js';
 import raw003 from './pooled-testnet-003.json' with { type: 'json' };
 
 const accountA = privateKeyToAccount(
@@ -364,5 +374,358 @@ describe('PooledAcceptance caching', () => {
     expect(ready.accepts).toHaveLength(1);
     expect(ready.accepts[0]?.payTo).toBe(vaultA1);
     expect(baseMock.counts.getBlock).toBe(3);
+  });
+});
+
+async function signCustomEndpoint(
+  account: typeof accountA,
+  document: MerchantEndpoint,
+): Promise<SignedMerchantEndpoint> {
+  const signature = await account.signMessage({
+    message: merchantEndpointMessage(document),
+  });
+  return { document, signature };
+}
+
+describe('Endpoint IDs, pricing policies, and setPolicyTypedData', () => {
+  const deployment = parsePooledDeployment(
+    JSON.stringify(makeManifest('pooled-testnet-004')),
+  );
+  const merchantA = derivedPooledMerchant(
+    deployment.deploymentId,
+    accountA.address,
+  );
+  const baseEndpoint: MerchantEndpoint = {
+    deploymentId: deployment.deploymentId,
+    merchantId: merchantA.merchantId,
+    endpointId: 'report',
+    owner: accountA.address,
+    revision: '1',
+    issuedAt: '0',
+    expiresAt: '99999999999',
+    acceptedChainIds: [84532],
+  };
+
+  it('produces byte-for-byte identical merchantEndpointMessage when pricing is omitted', () => {
+    const legacyWithTreasury: MerchantEndpoint = {
+      ...baseEndpoint,
+      treasury: {
+        policyRevision: '2',
+        destinationsInPreferenceOrder: [1301],
+        allowRetainLocally: false,
+      },
+    };
+    expect(merchantEndpointMessage(baseEndpoint)).toBe(
+      JSON.stringify([
+        'Reactive402 Merchant Endpoint v2',
+        baseEndpoint.deploymentId.toLowerCase(),
+        baseEndpoint.merchantId.toLowerCase(),
+        'report',
+        '1',
+        '0',
+        '99999999999',
+        [84532],
+        accountA.address.toLowerCase(),
+        null,
+      ]),
+    );
+    expect(merchantEndpointMessage(legacyWithTreasury)).toBe(
+      JSON.stringify([
+        'Reactive402 Merchant Endpoint v2',
+        legacyWithTreasury.deploymentId.toLowerCase(),
+        legacyWithTreasury.merchantId.toLowerCase(),
+        'report',
+        '1',
+        '0',
+        '99999999999',
+        [84532],
+        accountA.address.toLowerCase(),
+        ['2', [1301], false],
+      ]),
+    );
+  });
+
+  it('validates endpointId and positive uint256 helpers', () => {
+    expect(isValidEndpointId('report')).toBe(true);
+    expect(isValidEndpointId('signal')).toBe(true);
+    expect(isValidEndpointId('tier:pro')).toBe(true);
+    expect(isValidEndpointId('onboard-v1')).toBe(true);
+    expect(isValidEndpointId('api/v1.0_alpha')).toBe(true);
+    expect(isValidEndpointId('a'.repeat(64))).toBe(true);
+
+    expect(isValidEndpointId('')).toBe(false);
+    expect(isValidEndpointId('../x')).toBe(false);
+    expect(isValidEndpointId('a..b')).toBe(false);
+    expect(isValidEndpointId('Report')).toBe(false);
+    expect(isValidEndpointId('has space')).toBe(false);
+    expect(isValidEndpointId('.hidden')).toBe(false);
+    expect(isValidEndpointId('a'.repeat(65))).toBe(false);
+
+    expect(isPositiveUint256('1')).toBe(true);
+    expect(isPositiveUint256('100000')).toBe(true);
+    expect(isPositiveUint256((2n ** 256n - 1n).toString())).toBe(true);
+    expect(isPositiveUint256('0')).toBe(false);
+    expect(isPositiveUint256('01')).toBe(false);
+    expect(isPositiveUint256('-1')).toBe(false);
+    expect(isPositiveUint256('')).toBe(false);
+    expect(isPositiveUint256((2n ** 256n).toString())).toBe(false);
+  });
+
+  it('accepts valid custom endpointIds and rejects invalid ones in authorizeMerchantEndpoint', async () => {
+    for (const endpointId of ['signal', 'tier:pro', 'onboard-v1']) {
+      const signed = await signCustomEndpoint(accountA, {
+        ...baseEndpoint,
+        endpointId,
+      });
+      const authorized = await authorizeMerchantEndpoint(
+        deployment,
+        merchantA,
+        signed,
+        10n,
+      );
+      expect(authorized.endpointId).toBe(endpointId);
+    }
+
+    for (const badId of ['../x', '', 'Upper', 'bad id']) {
+      const signed = await signCustomEndpoint(accountA, {
+        ...baseEndpoint,
+        endpointId: badId,
+      });
+      await expect(
+        authorizeMerchantEndpoint(deployment, merchantA, signed, 10n),
+      ).rejects.toThrow('Merchant endpoint document failed authorization');
+    }
+  });
+
+  it('validates EndpointPricingPolicy bounds, dynamic flag, and allowedEndpoints', async () => {
+    const validPolicies: EndpointPricingPolicy[] = [
+      { defaultAmount: '25000' },
+      { allowDynamicPricing: false, defaultAmount: '50000' },
+      {
+        allowDynamicPricing: true,
+        defaultAmount: '10000',
+        minAmount: '1000',
+        maxAmount: '500000',
+        allowedEndpoints: ['signal', 'tier:pro', 'onboard-v1'],
+      },
+      {
+        allowDynamicPricing: true,
+        minAmount: '100',
+        maxAmount: '100',
+        defaultAmount: '100',
+      },
+    ];
+    for (const pricing of validPolicies) {
+      const signed = await signCustomEndpoint(accountA, {
+        ...baseEndpoint,
+        pricing,
+      });
+      const authorized = await authorizeMerchantEndpoint(
+        deployment,
+        merchantA,
+        signed,
+        10n,
+      );
+      expect(authorized.pricing).toEqual(pricing);
+    }
+
+    const invalidPolicies: EndpointPricingPolicy[] = [
+      { defaultAmount: '0' },
+      { allowDynamicPricing: false, minAmount: '100' },
+      { allowDynamicPricing: false, maxAmount: '1000' },
+      { allowDynamicPricing: false, allowedEndpoints: ['signal'] },
+      { minAmount: '100' },
+      { allowDynamicPricing: true, minAmount: '500', maxAmount: '100' },
+      {
+        allowDynamicPricing: true,
+        minAmount: '1000',
+        defaultAmount: '500',
+      },
+      {
+        allowDynamicPricing: true,
+        maxAmount: '1000',
+        defaultAmount: '1500',
+      },
+      {
+        allowDynamicPricing: true,
+        allowedEndpoints: ['signal', 'signal'],
+      },
+      {
+        allowDynamicPricing: true,
+        allowedEndpoints: ['../x'],
+      },
+      {
+        allowDynamicPricing: true,
+        allowedEndpoints: Array.from({ length: 65 }, (_, i) => `ep-${i}`),
+      },
+    ];
+    for (const pricing of invalidPolicies) {
+      const signed = await signCustomEndpoint(accountA, {
+        ...baseEndpoint,
+        pricing,
+      });
+      await expect(
+        authorizeMerchantEndpoint(deployment, merchantA, signed, 10n),
+      ).rejects.toThrow('Merchant endpoint document failed authorization');
+    }
+  });
+
+  it('PooledAcceptance.read uses pricing.defaultAmount and returns merchantId, endpointId, and pricing', async () => {
+    const baseVaults = new Map([
+      [
+        merchantA.merchantId.toLowerCase(),
+        { vault: vaultA1, owner: accountA.address },
+      ],
+    ]);
+    const uniVaults = new Map<string, { vault: Address; owner: Address }>();
+    const baseMock = createMockClient(deployment, 0, { vaults: baseVaults });
+    const uniMock = createMockClient(deployment, 1, { vaults: uniVaults });
+    const clients = new Map<number, PublicClient>([
+      [deployment.routes[0]!.chainId, baseMock.client],
+      [deployment.routes[1]!.chainId, uniMock.client],
+    ]);
+
+    const pricing: EndpointPricingPolicy = {
+      defaultAmount: '250000',
+      allowDynamicPricing: true,
+      minAmount: '1000',
+      maxAmount: '5000000',
+      allowedEndpoints: ['signal', 'tier:pro'],
+    };
+    const signed = await signCustomEndpoint(accountA, {
+      ...baseEndpoint,
+      endpointId: 'tier:pro',
+      pricing,
+    });
+    const acceptance = new PooledAcceptance(
+      deployment,
+      clients,
+      async () => signed,
+      () => {},
+    );
+    const result = await acceptance.read(merchantA.merchantId);
+    expect(result.merchantId).toBe(merchantA.merchantId);
+    expect(result.endpointId).toBe('tier:pro');
+    expect(result.pricing).toEqual(pricing);
+    expect(result.accepts).toHaveLength(1);
+    expect(result.accepts[0]?.amount).toBe('250000');
+    expect(result.accepts[0]?.extra.endpointId).toBe('tier:pro');
+  });
+
+  it('setPolicyTypedData builds EIP-712 typed data matching TreasuryMandates.sol', () => {
+    const rule: MandateSourceRule = {
+      poolId: deployment.pool.poolId,
+      sourceChainId: 84532n,
+      sourceVault: vaultA1,
+      destinationChainId: 1301n,
+      destinationRecipient: accountA.address,
+      operatorRecipient: deployment.operator,
+      accumulationThreshold: 100_000n,
+      operatingFloor: 0n,
+      grossLot: 100_000n,
+      minimumNet: 98_000n,
+      maximumFee: 2_000n,
+      expiresAt: 1_900_000_000n,
+    };
+    const typedData = setPolicyTypedData({
+      chainId: deployment.coordinator.chainId,
+      verifyingContract: deployment.coordinator.mandates,
+      deploymentId: deployment.deploymentId,
+      merchant: merchantA.merchantId,
+      expectedRevision: 0n,
+      rules: [rule],
+      deadline: 1_800_000_000n,
+    });
+
+    expect(typedData.domain).toEqual({
+      name: 'Reactive402 Treasury Mandates',
+      version: '2',
+      chainId: BigInt(deployment.coordinator.chainId),
+      verifyingContract: deployment.coordinator.mandates,
+    });
+    expect(typedData.primaryType).toBe('SetPolicy');
+
+    const digest = hashTypedData(typedData);
+
+    // Cross-check manually against TreasuryMandates.sol typehashes and encoding.
+    const sourceRuleTypehash = keccak256(
+      stringToHex(
+        'SourceRule(bytes32 poolId,uint256 sourceChainId,address sourceVault,uint256 destinationChainId,address destinationRecipient,address operatorRecipient,uint256 accumulationThreshold,uint256 operatingFloor,uint256 grossLot,uint256 minimumNet,uint256 maximumFee,uint256 expiresAt)',
+      ),
+    );
+    const setPolicyTypehash = keccak256(
+      stringToHex(
+        'SetPolicy(bytes32 deploymentId,bytes32 merchant,uint256 expectedRevision,SourceRule[] rules,uint256 deadline)SourceRule(bytes32 poolId,uint256 sourceChainId,address sourceVault,uint256 destinationChainId,address destinationRecipient,address operatorRecipient,uint256 accumulationThreshold,uint256 operatingFloor,uint256 grossLot,uint256 minimumNet,uint256 maximumFee,uint256 expiresAt)',
+      ),
+    );
+    const ruleHash = keccak256(
+      encodeAbiParameters(
+        [
+          { type: 'bytes32' },
+          { type: 'bytes32' },
+          { type: 'uint256' },
+          { type: 'address' },
+          { type: 'uint256' },
+          { type: 'address' },
+          { type: 'address' },
+          { type: 'uint256' },
+          { type: 'uint256' },
+          { type: 'uint256' },
+          { type: 'uint256' },
+          { type: 'uint256' },
+          { type: 'uint256' },
+        ],
+        [
+          sourceRuleTypehash,
+          rule.poolId,
+          rule.sourceChainId,
+          rule.sourceVault,
+          rule.destinationChainId,
+          rule.destinationRecipient,
+          rule.operatorRecipient,
+          rule.accumulationThreshold,
+          rule.operatingFloor,
+          rule.grossLot,
+          rule.minimumNet,
+          rule.maximumFee,
+          rule.expiresAt,
+        ],
+      ),
+    );
+    const structHash = keccak256(
+      encodeAbiParameters(
+        [
+          { type: 'bytes32' },
+          { type: 'bytes32' },
+          { type: 'bytes32' },
+          { type: 'uint256' },
+          { type: 'bytes32' },
+          { type: 'uint256' },
+        ],
+        [
+          setPolicyTypehash,
+          deployment.deploymentId,
+          merchantA.merchantId,
+          0n,
+          keccak256(encodePacked(['bytes32[]'], [[ruleHash]])),
+          1_800_000_000n,
+        ],
+      ),
+    );
+    const solDomainSeparator = domainSeparator({
+      domain: {
+        name: 'Reactive402 Treasury Mandates',
+        version: '2',
+        chainId: BigInt(deployment.coordinator.chainId),
+        verifyingContract: deployment.coordinator.mandates,
+      },
+    });
+    const manualDigest = keccak256(
+      encodePacked(
+        ['string', 'bytes32', 'bytes32'],
+        ['\x19\x01', solDomainSeparator, structHash],
+      ),
+    );
+    expect(digest).toBe(manualDigest);
   });
 });
