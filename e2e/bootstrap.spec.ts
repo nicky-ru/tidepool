@@ -57,3 +57,47 @@ test('recovers the Lasna wallet label after a failed startup chain read', async 
   await expect(account).toContainText('Network unknown');
   await expect(account).toContainText('Lasna');
 });
+
+test('serves static agent discovery assets without SPA HTML fallback', async ({
+  request,
+}) => {
+  const skill = await request.get('/SKILL.md');
+  expect(skill.status()).toBe(200);
+  const skillText = await skill.text();
+  expect(skillText).toContain('# Tidepool Agent Skill');
+  expect(skillText).not.toContain('<!doctype html>');
+
+  const llms = await request.get('/llms.txt');
+  expect(llms.status()).toBe(200);
+  const llmsText = await llms.text();
+  expect(llmsText).toContain('# Tidepool');
+  expect(llmsText).toContain('/SKILL.md');
+  expect(llmsText).not.toContain('<!doctype html>');
+
+  const registration = await request.get(
+    '/.well-known/agent-registration.json',
+  );
+  expect(registration.status()).toBe(200);
+  const regText = await registration.text();
+  expect(regText).not.toContain('<!doctype html>');
+  const regJson = JSON.parse(regText) as {
+    type: string;
+    name: string;
+    x402Support: boolean;
+    active: boolean;
+    services: { name: string; endpoint: string }[];
+  };
+  expect(regJson.type).toBe(
+    'https://eips.ethereum.org/EIPS/eip-8004#registration-v1',
+  );
+  expect(regJson.name).toBe('Tidepool');
+  expect(regJson.x402Support).toBe(true);
+  expect(regJson.active).toBe(true);
+  expect(regJson.services.length).toBeGreaterThanOrEqual(5);
+
+  const icon = await request.get('/tidepool-icon.svg');
+  expect(icon.status()).toBe(200);
+  const iconText = await icon.text();
+  expect(iconText).toContain('<svg');
+  expect(iconText).not.toContain('<!doctype html>');
+});

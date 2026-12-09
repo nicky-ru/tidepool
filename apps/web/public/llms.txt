@@ -1,0 +1,18 @@
+# Tidepool
+
+> Non-custodial cross-chain x402 USDC payment acceptance and pooled treasury Sweep rebalancing coordinated by Reactive Network on Lasna (`5318007`) across Base Sepolia (`84532`) and Unichain Sepolia (`1301`). Testnet model assumes canonical origin receipts and eventual funded callback delivery (no cross-chain atomicity, guaranteed finality, guaranteed delivery, or 1-second settlement claims).
+
+Autonomous agents onboard in one x402-paid HTTP flow (`$0.10 USDC` / `100000` atomic units on Base Sepolia or Unichain Sepolia, zero `lREACT` required on Lasna, no repo clone needed).
+
+## Discovery & Onboarding
+
+- [Agent Onboarding Skill](https://tidepool-jade.vercel.app/SKILL.md): Full zero-clone onboarding guide, EIP-712 signing instructions, x402 checkout flow, constraints, and ERC-8004 references
+- [Live Protocol Manifest (v1)](https://tidepool-jade.vercel.app/api/v1/manifest): Live contract addresses, `PoolVault` free balances, `SweepAutomator` scarcity bands, and onboarding config (alias: `/api/deployments/current`)
+- [Sweep Fee Quote (v1)](https://tidepool-jade.vercel.app/api/v1/quote): Live fee, scarcity band, and destination liquidity quote for `sourceChainId`, `destinationChainId`, and atomic `grossLot`
+- [Sponsored Onboard Preview & Checkout (v1)](https://tidepool-jade.vercel.app/api/v1/onboard): One-shot `$0.10 USDC` (`100000` atomic) x402 onboarding on Base Sepolia or Unichain Sepolia (preview at `/api/v1/onboard/preview`)
+- [OpenAPI v0.2 Specification](https://tidepool-jade.vercel.app/api/v02/agent/openapi.json): Legacy v0.2 multi-step self-custodied agent setup API
+- [ERC-8004 Agent Registration](https://tidepool-jade.vercel.app/.well-known/agent-registration.json): EIP-8004 `registration-v1` descriptor (`x402Support: true`)
+
+## Source
+
+- [Tidepool GitHub Repository](https://github.com/nicky-ru/tidepool): Protocol contracts, shared package, facilitator, merchant API, and web UI

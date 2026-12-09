@@ -1,0 +1,41 @@
+{
+  "type": "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
+  "name": "Tidepool",
+  "description": "Non-custodial cross-chain x402 USDC payment acceptance and pooled treasury Sweep rebalancing coordinated by Reactive Network on Lasna across Base Sepolia and Unichain Sepolia. Testnet model assumes canonical origin receipts and eventual funded callback delivery.",
+  "image": "https://tidepool-jade.vercel.app/tidepool-icon.svg",
+  "services": [
+    {
+      "name": "web",
+      "endpoint": "https://tidepool-jade.vercel.app"
+    },
+    {
+      "name": "x402-manifest",
+      "endpoint": "https://tidepool-jade.vercel.app/api/v1/manifest",
+      "version": "1"
+    },
+    {
+      "name": "x402-quote",
+      "endpoint": "https://tidepool-jade.vercel.app/api/v1/quote",
+      "version": "1"
+    },
+    {
+      "name": "x402-onboard",
+      "endpoint": "https://tidepool-jade.vercel.app/api/v1/onboard",
+      "version": "1"
+    },
+    {
+      "name": "openapi",
+      "endpoint": "https://tidepool-jade.vercel.app/api/v02/agent/openapi.json",
+      "version": "0.2"
+    },
+    {
+      "name": "skill",
+      "endpoint": "https://tidepool-jade.vercel.app/SKILL.md",
+      "version": "1"
+    }
+  ],
+  "x402Support": true,
+  "active": true,
+  "registrations": [],
+  "supportedTrust": ["reputation"]
+}

@@ -10,6 +10,7 @@ import {
   Wallet,
   Waves,
 } from 'lucide-react';
+import { pooledTestnetDeployment } from '@reactive402/shared/pooled';
 import { HeroCanvas } from './HeroCanvas.js';
 import './landing.css';
 
@@ -51,68 +52,88 @@ const RECEIPTS = [
   },
 ];
 
+const ROUTE_META: Record<
+  number,
+  { label: string; color: string; explorer: string }
+> = {
+  84532: {
+    label: 'Base Sepolia (84532)',
+    color: '#3B7BFF',
+    explorer: 'https://sepolia.basescan.org/address/',
+  },
+  1301: {
+    label: 'Unichain Sepolia (1301)',
+    color: '#FF3FB4',
+    explorer: 'https://sepolia.uniscan.xyz/address/',
+  },
+};
+
 const CONTRACTS = [
   {
-    chain: 'Reactive Lasna (5318007)',
+    chain: `Reactive Lasna (${pooledTestnetDeployment.coordinator.chainId})`,
     color: '#2EE6C9',
     explorer: 'https://lasna.reactscan.net/address/',
     items: [
       {
         name: 'PooledCoordinator',
-        address: '0xfbeAd7852C8F80099a58B5A1aa775a779b7fD870',
+        address: pooledTestnetDeployment.coordinator.address,
       },
-      {
-        name: 'SweepAutomator',
-        address: '0xfBAd3a1d810D597A6B6f580F3789675799Ef3B33',
-      },
+      ...(pooledTestnetDeployment.coordinator.automator
+        ? [
+            {
+              name: 'SweepAutomator',
+              address: pooledTestnetDeployment.coordinator.automator,
+            },
+          ]
+        : []),
       {
         name: 'TreasuryMandates',
-        address: '0xA2Fb13F8bf871f8dDbBFaA5Fd9582062c2bb36a4',
+        address: pooledTestnetDeployment.coordinator.mandates,
       },
       {
         name: 'PoolShareRegister',
-        address: '0x723B0a1a2C7B68991F930CC15FD741343C8Dd4bD',
+        address: pooledTestnetDeployment.pool.shareRegister,
       },
     ],
   },
+  ...pooledTestnetDeployment.routes.map((route) => {
+    const meta = ROUTE_META[route.chainId] ?? {
+      label: `Chain ${route.chainId}`,
+      color: '#2EE6C9',
+      explorer: '',
+    };
+    return {
+      chain: meta.label,
+      color: meta.color,
+      explorer: meta.explorer,
+      items: [
+        { name: 'PooledRouter', address: route.router },
+        { name: 'PoolVault', address: route.poolVault },
+      ],
+    };
+  }),
+];
+
+const DISCOVERY_LINKS = [
+  { label: 'SKILL.md', href: '/SKILL.md', color: '#2EE6C9' },
+  { label: 'llms.txt', href: '/llms.txt', color: '#3B7BFF' },
+  { label: '/api/v1/manifest', href: '/api/v1/manifest', color: '#FF3FB4' },
   {
-    chain: 'Base Sepolia (84532)',
-    color: '#3B7BFF',
-    explorer: 'https://sepolia.basescan.org/address/',
-    items: [
-      {
-        name: 'PooledRouter',
-        address: '0x0644744193C5Faf3fa469e865659ebfB33Be0071',
-      },
-      {
-        name: 'PoolVault',
-        address: '0x55F5B21DE4B12Ecf99f3477A0428BAe67261Cec5',
-      },
-    ],
-  },
-  {
-    chain: 'Unichain Sepolia (1301)',
-    color: '#FF3FB4',
-    explorer: 'https://sepolia.uniscan.xyz/address/',
-    items: [
-      {
-        name: 'PooledRouter',
-        address: '0x6400a72D9e194667A3f9cfc5451Fa3843BF9C12A',
-      },
-      {
-        name: 'PoolVault',
-        address: '0x0644744193C5Faf3fa469e865659ebfB33Be0071',
-      },
-    ],
+    label: 'agent-registration.json',
+    href: '/.well-known/agent-registration.json',
+    color: '#FFC857',
   },
 ];
 
-const AGENT_SNIPPET = `# 1. Discover deployment metadata & OpenAPI
-curl -s https://your-host/api/v02/agent
+const AGENT_SNIPPET = `# 1. Read zero-clone onboarding skill & live protocol manifest
+curl -s https://tidepool-jade.vercel.app/SKILL.md
+curl -s https://tidepool-jade.vercel.app/api/v1/manifest
 
-# 2. Request onboarding -> 402 Payment Required (0.01 USDC EIP-3009)
-# 3. Sign x402 payment, deploy vault & publish Sweep mandate:
-pnpm --filter @reactive402/merchant-api agent:setup`;
+# 2. Preview deterministic vault + EIP-712 SetPolicy schema
+curl -s "https://tidepool-jade.vercel.app/api/v1/onboard/preview?ownerAddress=0xYOUR_EOA&sourceChainId=84532"
+
+# 3. One-shot x402 ($0.10 USDC on Base or Unichain, zero lREACT needed):
+POST /api/v1/onboard  # 402 Payment Required -> PAYMENT-SIGNATURE`;
 
 function shortAddr(addr: string): string {
   return `${addr.slice(0, 6)}…${addr.slice(-4)}`;
@@ -301,8 +322,9 @@ export default function LandingPage() {
                       <code>PooledRouter</code>.
                     </li>
                     <li>
-                      Autonomous x402 onboarding at <code>/api/v02/agent</code>{' '}
-                      with OpenAPI discovery.
+                      Autonomous x402 onboarding at <code>/api/v1/onboard</code>{' '}
+                      &amp; <code>/SKILL.md</code> (plus legacy{' '}
+                      <code>/api/v02/agent</code>).
                     </li>
                     <li>
                       Withdraw unreserved USDC directly from your vaults
@@ -358,7 +380,8 @@ export default function LandingPage() {
               <h2>Measured on Base Sepolia, Unichain Sepolia &amp; Lasna.</h2>
               <p className="tp-section-desc">
                 Public testnet receipts from <code>pooled-testnet-002</code> and
-                live contract addresses from <code>pooled-testnet-003</code>.
+                live contract addresses from{' '}
+                <code>{pooledTestnetDeployment.release}</code>.
               </p>
             </div>
 
@@ -412,7 +435,8 @@ export default function LandingPage() {
 
             <div className="tp-proof-block">
               <p className="tp-proof-title">
-                pooled-testnet-003 · Live testnet contract addresses
+                {pooledTestnetDeployment.release} · Live testnet contract
+                addresses
               </p>
               <div className="tp-contracts-grid">
                 {CONTRACTS.map((group) => (
@@ -449,11 +473,12 @@ export default function LandingPage() {
           <div className="tp-container">
             <div className="tp-section-head">
               <div className="tp-kicker">Autonomous agent quickstart</div>
-              <h2>Onboard an agent in one command.</h2>
+              <h2>Onboard an agent over HTTP — no repo clone required.</h2>
               <p className="tp-section-desc">
-                Agents discover deployment metadata over HTTP, pay a gasless
-                0.01 USDC setup fee via x402, deploy their source vault, and
-                publish a Sweep mandate on Lasna.
+                Agents read <code>/SKILL.md</code> and live quotes at{' '}
+                <code>/api/v1/quote</code>, pay a one-shot $0.10 USDC x402 fee
+                on Base Sepolia or Unichain Sepolia, and receive a sponsored
+                vault and Sweep mandate on Lasna with zero lREACT required.
               </p>
             </div>
 
@@ -467,7 +492,7 @@ export default function LandingPage() {
                   }}
                 >
                   <Terminal size={14} />
-                  GET /api/v02/agent → 402 Payment Required → agent:setup
+                  GET /SKILL.md → GET /api/v1/manifest → POST /api/v1/onboard
                 </span>
                 <button
                   type="button"
@@ -483,25 +508,45 @@ export default function LandingPage() {
               <pre className="tp-code-pre">
                 <code>
                   <span className="tp-code-comment">
-                    # 1. Discover deployment metadata &amp; OpenAPI
+                    # 1. Read zero-clone onboarding skill &amp; live protocol
+                    manifest
                   </span>
                   {'\n'}
-                  <span className="tp-code-accent">GET</span> /api/v02/agent
+                  <span className="tp-code-accent">GET</span> /SKILL.md ·{' '}
+                  <span className="tp-code-accent">GET</span> /api/v1/manifest
                   {'\n\n'}
                   <span className="tp-code-comment">
-                    # 2. Request onboarding →{' '}
+                    # 2. Preview deterministic vault + EIP-712 SetPolicy schema
                   </span>
-                  <span className="tp-code-amber">402 Payment Required</span>
-                  <span className="tp-code-comment"> (0.01 USDC EIP-3009)</span>
                   {'\n'}
+                  <span className="tp-code-accent">GET</span>{' '}
+                  /api/v1/onboard/preview?ownerAddress=0x…&amp;sourceChainId=84532
+                  {'\n\n'}
                   <span className="tp-code-comment">
-                    # 3. Sign x402 payment, deploy vault &amp; publish Sweep
-                    mandate:
+                    # 3. One-shot x402 ($0.10 USDC on Base or Unichain, zero
+                    lREACT needed):
                   </span>
                   {'\n'}
-                  pnpm --filter @reactive402/merchant-api agent:setup
+                  <span className="tp-code-accent">
+                    POST
+                  </span> /api/v1/onboard{' '}
+                  <span className="tp-code-amber">402 Payment Required</span>{' '}
+                  <span className="tp-code-comment">→ PAYMENT-SIGNATURE</span>
                 </code>
               </pre>
+            </div>
+
+            <div className="tp-pills" style={{ marginTop: 14 }}>
+              {DISCOVERY_LINKS.map((item) => (
+                <a key={item.href} href={item.href} className="tp-pill">
+                  <span
+                    className="tp-chip-dot"
+                    style={{ background: item.color, marginRight: 0 }}
+                  />
+                  {item.label}
+                  <ExternalLink size={12} />
+                </a>
+              ))}
             </div>
           </div>
         </section>
@@ -520,6 +565,10 @@ export default function LandingPage() {
               <a href="/pools">Pools</a>
               <a href="/liquidity">Liquidity</a>
               <a href="/operator/v02">Operator</a>
+              <a href="/SKILL.md">SKILL.md</a>
+              <a href="/llms.txt">llms.txt</a>
+              <a href="/api/v1/manifest">Manifest</a>
+              <a href="/.well-known/agent-registration.json">ERC-8004</a>
               <a href={GITHUB_URL} target="_blank" rel="noreferrer">
                 GitHub
               </a>
