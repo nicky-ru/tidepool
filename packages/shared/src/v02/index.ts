@@ -4,6 +4,8 @@ import {
   stringToHex,
   zeroHash,
   type AbiParameterToPrimitiveType,
+  type Address,
+  type Hex,
 } from 'viem';
 import { matchFields, intentFields } from './fields.js';
 export { pooledAbis } from './abis.js';
@@ -114,6 +116,77 @@ export function treasuryIntentTypedData(
       ...limits,
       intentNonce,
       quoteTermsDigest: pooledQuoteDigest(terms),
+    },
+  } as const;
+}
+
+const sourceRuleFields = [
+  { name: 'poolId', type: 'bytes32' },
+  { name: 'sourceChainId', type: 'uint256' },
+  { name: 'sourceVault', type: 'address' },
+  { name: 'destinationChainId', type: 'uint256' },
+  { name: 'destinationRecipient', type: 'address' },
+  { name: 'operatorRecipient', type: 'address' },
+  { name: 'accumulationThreshold', type: 'uint256' },
+  { name: 'operatingFloor', type: 'uint256' },
+  { name: 'grossLot', type: 'uint256' },
+  { name: 'minimumNet', type: 'uint256' },
+  { name: 'maximumFee', type: 'uint256' },
+  { name: 'expiresAt', type: 'uint256' },
+] as const;
+
+const setPolicyFields = [
+  { name: 'deploymentId', type: 'bytes32' },
+  { name: 'merchant', type: 'bytes32' },
+  { name: 'expectedRevision', type: 'uint256' },
+  { name: 'rules', type: 'SourceRule[]' },
+  { name: 'deadline', type: 'uint256' },
+] as const;
+
+export interface MandateSourceRule {
+  poolId: Hex;
+  sourceChainId: bigint;
+  sourceVault: Address;
+  destinationChainId: bigint;
+  destinationRecipient: Address;
+  operatorRecipient: Address;
+  accumulationThreshold: bigint;
+  operatingFloor: bigint;
+  grossLot: bigint;
+  minimumNet: bigint;
+  maximumFee: bigint;
+  expiresAt: bigint;
+}
+
+export interface SetPolicyTypedDataInput {
+  chainId: number | bigint;
+  verifyingContract: Address;
+  deploymentId: Hex;
+  merchant: Hex;
+  expectedRevision: bigint;
+  rules: readonly MandateSourceRule[];
+  deadline: bigint;
+}
+
+export function setPolicyTypedData(input: SetPolicyTypedDataInput) {
+  return {
+    domain: {
+      name: 'Reactive402 Treasury Mandates',
+      version: '2',
+      chainId: BigInt(input.chainId),
+      verifyingContract: input.verifyingContract,
+    },
+    types: {
+      SourceRule: sourceRuleFields,
+      SetPolicy: setPolicyFields,
+    },
+    primaryType: 'SetPolicy',
+    message: {
+      deploymentId: input.deploymentId,
+      merchant: input.merchant,
+      expectedRevision: input.expectedRevision,
+      rules: [...input.rules],
+      deadline: input.deadline,
     },
   } as const;
 }

@@ -19,13 +19,21 @@ import {
   type SignedAgentPreferenceRecord,
   type ValidatedAgentPreference,
 } from './agent-preferences.js';
-import type {
-  AgentSetupStore,
-  CommitAgentSetupStep,
-  CreateAgentSetupJob,
-  StepCommitResult,
-  StoredJob,
+import {
+  buildOnboardPatch,
+  normalizeOnboardV1Row,
+  withInProcessKeyLock,
+  type AgentSetupStore,
+  type CommitAgentSetupStep,
+  type CreateAgentSetupJob,
+  type CreateOnboardV1Job,
+  type OnboardV1Job,
+  type OnboardV1Store,
+  type StepCommitResult,
+  type StoredJob,
+  type UpdateOnboardV1Job,
 } from './agent-store.js';
+import type { EndpointStore } from './pooled-endpoints.js';
 import type {
   MerchantPaymentReceipt,
   MerchantReceiptStore,
@@ -52,7 +60,11 @@ export interface PgPoolLike {
 }
 
 export class PostgresMerchantStore
-  implements MerchantReceiptStore, AgentSetupStore
+  implements
+    MerchantReceiptStore,
+    AgentSetupStore,
+    EndpointStore,
+    OnboardV1Store
 {
   private readonly pool: PgPoolLike;
   private ready: Promise<void> | undefined;
@@ -117,6 +129,29 @@ export class PostgresMerchantStore
           policy_revision TEXT NOT NULL,
           record TEXT NOT NULL,
           PRIMARY KEY (deployment_id, merchant_id, policy_revision)
+        );
+        CREATE TABLE IF NOT EXISTS onboard_v1_jobs (
+          payment_key TEXT PRIMARY KEY,
+          deployment TEXT NOT NULL,
+          request_hash TEXT NOT NULL,
+          merchant_id TEXT NOT NULL,
+          owner_address TEXT NOT NULL,
+          source_chain_id INTEGER NOT NULL,
+          destination_chain_id INTEGER NOT NULL,
+          payment_signature TEXT NOT NULL,
+          payment_requirements TEXT NOT NULL,
+          payment_receipt TEXT,
+          source_vault TEXT NOT NULL,
+          vault_tx_hash TEXT,
+          vault_already_existed BOOLEAN NOT NULL DEFAULT FALSE,
+          vault_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
+          policy_tx_hash TEXT,
+          policy_revision TEXT,
+          policy_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
+          endpoint_published BOOLEAN NOT NULL DEFAULT FALSE,
+          response_json TEXT,
+          status TEXT NOT NULL,
+          last_error TEXT
         );
       `);
     })().catch((error) => {
@@ -361,20 +396,17 @@ export class PostgresMerchantStore
     return receipts;
   }
 
-  async loadEndpoint(merchantId: Hex): Promise<SignedMerchantEndpoint> {
+  async load(merchantId: Hex): Promise<SignedMerchantEndpoint | null> {
     await this.ensureSchema();
     const { rows } = await this.pool.query<{ record: string }>(
       'SELECT record FROM merchant_endpoints WHERE merchant_id = $1',
       [merchantId.toLowerCase()],
     );
     const row = rows[0];
-    if (!row) {
-      throw Object.assign(new Error('Endpoint not found'), { code: 'ENOENT' });
-    }
-    return JSON.parse(row.record) as SignedMerchantEndpoint;
+    return row ? (JSON.parse(row.record) as SignedMerchantEndpoint) : null;
   }
 
-  async saveEndpoint(
+  async save(
     merchantId: Hex,
     record: SignedMerchantEndpoint,
   ): Promise<
@@ -433,6 +465,11 @@ export class PostgresMerchantStore
   ): Promise<void> {
     await this.ensureSchema();
     const next = BigInt(revision);
+    const { rows: cached } = await this.pool.query<{ digest: string }>(
+      'SELECT digest FROM acceptance_revisions WHERE scope = $1 AND revision = $2',
+      [scope, next.toString()],
+    );
+    if (cached[0]?.digest === digest) return;
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
@@ -641,5 +678,89 @@ export class PostgresMerchantStore
         );
       },
     };
+  }
+
+  async loadOnboardV1Job(paymentKey: string): Promise<OnboardV1Job | null> {
+    await this.ensureSchema();
+    const { rows } = await this.pool.query<Record<string, unknown>>(
+      'SELECT * FROM onboard_v1_jobs WHERE payment_key = $1',
+      [paymentKey],
+    );
+    return rows[0] ? normalizeOnboardV1Row(rows[0]) : null;
+  }
+
+  async createOrGetOnboardV1Job(
+    params: CreateOnboardV1Job,
+  ): Promise<{ job: OnboardV1Job; conflict: boolean }> {
+    await this.ensureSchema();
+    await this.pool.query(
+      `INSERT INTO onboard_v1_jobs (
+         payment_key, deployment, request_hash, merchant_id, owner_address,
+         source_chain_id, destination_chain_id, payment_signature,
+         payment_requirements, source_vault, status
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+       ON CONFLICT (payment_key) DO NOTHING`,
+      [
+        params.paymentKey,
+        params.deploymentId,
+        params.requestHash,
+        params.merchantId,
+        params.ownerAddress,
+        params.sourceChainId,
+        params.destinationChainId,
+        params.paymentSignature,
+        params.paymentRequirements,
+        params.sourceVault,
+        'payment_bound',
+      ],
+    );
+    const job = (await this.loadOnboardV1Job(params.paymentKey))!;
+    const conflict =
+      job.request_hash !== params.requestHash ||
+      job.deployment !== params.deploymentId ||
+      job.payment_signature !== params.paymentSignature;
+    return { job, conflict };
+  }
+
+  async updateOnboardV1Job(
+    paymentKey: string,
+    patch: UpdateOnboardV1Job,
+  ): Promise<void> {
+    const { assignments, values } = buildOnboardPatch(patch, false);
+    if (!assignments.length) return;
+    await this.ensureSchema();
+    const setSql = assignments
+      .map((col, idx) => `${col} = $${idx + 1}`)
+      .join(', ');
+    await this.pool.query(
+      `UPDATE onboard_v1_jobs SET ${setSql} WHERE payment_key = $${assignments.length + 1}`,
+      [...values, paymentKey],
+    );
+  }
+
+  withRelayerLock<T>(
+    chainId: number,
+    relayerAddress: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const lockKey = `${chainId}:${relayerAddress.toLowerCase()}`;
+    return withInProcessKeyLock(lockKey, async () => {
+      await this.ensureSchema();
+      const client = await this.pool.connect();
+      const k1 = chainId | 0;
+      const k2 = Number.parseInt(relayerAddress.slice(2, 10), 16) | 0;
+      try {
+        await client.query('SELECT pg_advisory_lock($1, $2)', [k1, k2]);
+        try {
+          return await fn();
+        } finally {
+          await client
+            .query('SELECT pg_advisory_unlock($1, $2)', [k1, k2])
+            .catch(() => {});
+        }
+      } finally {
+        client.release();
+      }
+    });
   }
 }

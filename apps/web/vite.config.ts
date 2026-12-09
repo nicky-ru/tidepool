@@ -13,7 +13,9 @@ export default defineConfig({
             return;
           }
           if (
-            /^\/api\/v02\/(agent|treasury-setups)(?:\/|$)/.test(req.url ?? '')
+            /^\/api\/(?:v02\/(?:agent|treasury-setups)|v1|deployments)(?:\/|$|\?)/.test(
+              req.url ?? '',
+            )
           ) {
             if (
               req.headers.origin &&
@@ -32,7 +34,7 @@ export default defineConfig({
   ],
   server: {
     proxy: {
-      '/_agent_gateway/api/v02/': {
+      '/_agent_gateway/api/': {
         target: process.env.POOLED_MERCHANT_URL ?? 'http://127.0.0.1:3001',
         rewrite: (path) => path.slice('/_agent_gateway'.length),
       },

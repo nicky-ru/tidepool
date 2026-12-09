@@ -24,6 +24,7 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
     keccak256('MerchantVaultCreated(bytes32,address,address)')
   );
   uint256 private constant RECONCILE_COOLDOWN = 3 seconds;
+  uint256 private constant INFLIGHT_RECONCILE_TIMEOUT = 30 seconds;
 
   enum Direction {
     SCARCE,
@@ -89,8 +90,13 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
   uint256 public queueTail;
   mapping(uint256 => QueuedVault) private queue;
   mapping(bytes32 => bool) private inQueue;
+  mapping(uint256 => uint256) private poolReconcileRequestedAt;
+  mapping(uint256 => mapping(address => uint256))
+    private vaultReconcileRequestedAt;
+  mapping(uint256 => mapping(address => uint256)) private latestIncomingBlock;
 
   event RouteSubscribed(uint256 indexed chainId, address router);
+  event RouteUnsubscribed(uint256 indexed chainId, address router);
   event MerchantTracked(
     bytes32 indexed merchantId,
     uint256 indexed chainId,
@@ -234,6 +240,21 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
     emit RouteSubscribed(chainId, router);
   }
 
+  function unregisterRouteSubscription(uint256 chainId) external admin {
+    if (!_isPoolChain(chainId)) revert InvalidTerms();
+    (address router, ) = coordinator.routes(chainId);
+    if (router == address(0)) revert InvalidTerms();
+    SYSTEM.unsubscribe(
+      chainId,
+      router,
+      MERCHANT_VAULT_CREATED,
+      REACTIVE_IGNORE,
+      REACTIVE_IGNORE,
+      REACTIVE_IGNORE
+    );
+    emit RouteUnsubscribed(chainId, router);
+  }
+
   function registerSeededMerchant(
     bytes32 merchantId,
     address owner,
@@ -279,6 +300,24 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
     VaultTracker storage tr = trackers[sourceChainId][vault];
     if (tr.owner != address(0) && tr.owner != msg.sender) revert Unauthorized();
     _subscribeVault(merchantId, msg.sender, sourceChainId, vault);
+  }
+
+  function syncMerchant(bytes32 merchantId) external {
+    _syncMerchant(merchantId, true);
+  }
+
+  function drainQueue() external {
+    _drainQueue();
+  }
+
+  function subscribeVaultInternal(
+    bytes32 merchantId,
+    address owner,
+    uint256 chainId,
+    address vault
+  ) external {
+    if (msg.sender != address(this)) revert Unauthorized();
+    _subscribeVault(merchantId, owner, chainId, vault);
   }
 
   function directionFor(
@@ -356,7 +395,10 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
       ) return;
       discoveredOwner[merchantId] = owner;
       discoveredVault[merchantId][log_.chainId] = vault;
-      _tryEnrollAndSubscribe(merchantId, owner, log_.chainId, vault);
+      if (_tryEnrollAndSubscribe(merchantId, owner, log_.chainId, vault)) {
+        vaultReconcileRequestedAt[log_.chainId][vault] = block.timestamp;
+        trackers[log_.chainId][vault].lastReconcileAt = block.timestamp;
+      }
       return;
     }
 
@@ -368,6 +410,9 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
       uint256 value = abi.decode(log_.data, (uint256));
       if (value == 0) return;
       tr.pendingIncoming += value;
+      if (log_.blockNumber > latestIncomingBlock[log_.chainId][to]) {
+        latestIncomingBlock[log_.chainId][to] = log_.blockNumber;
+      }
       _handleIncoming(log_.chainId, to, tr);
     }
   }
@@ -375,6 +420,10 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
   function onPolicyUpdated(
     bytes32 merchantId
   ) external override onlyCoordinator {
+    _syncMerchant(merchantId, false);
+  }
+
+  function _syncMerchant(bytes32 merchantId, bool allowReconcile) private {
     (, address registeredOwner) = coordinator.merchants(merchantId);
     address owner =
       registeredOwner != address(0)
@@ -385,9 +434,39 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
       address vault = coordinator.merchantVaults(merchantId, chainId);
       if (vault == address(0)) vault = discoveredVault[merchantId][chainId];
       if (vault == address(0) || owner == address(0)) continue;
-      _tryEnrollAndSubscribe(merchantId, owner, chainId, vault);
+      bool enrolledNow = _tryEnrollAndSubscribe(
+        merchantId,
+        owner,
+        chainId,
+        vault
+      );
       VaultTracker storage tr = trackers[chainId][vault];
-      if (tr.subscribed && !_tryOpenSweep(chainId, vault)) {
+      if (enrolledNow) {
+        vaultReconcileRequestedAt[chainId][vault] = block.timestamp;
+        tr.lastReconcileAt = block.timestamp;
+        continue;
+      }
+      if (!tr.subscribed) continue;
+      if (_tryOpenSweep(chainId, vault)) continue;
+      (bool validRule, , TreasuryMandates.SourceRule memory rule) = _validRule(
+        tr.merchantId,
+        chainId,
+        vault
+      );
+      if (!validRule) continue;
+      (bool srcReady, uint256 srcCash, uint256 srcFree, , , ) = coordinator
+        .observation(chainId, vault);
+      if (_shouldDeferSweep(chainId, vault, tr, srcReady, srcCash, srcFree)) {
+        _enqueue(chainId, vault);
+        if (!_poolsReady()) _reconcileStalePools();
+        continue;
+      }
+      if (
+        allowReconcile ||
+        !srcReady ||
+        (tr.pendingIncoming > 0 &&
+          srcCash + tr.pendingIncoming >= rule.accumulationThreshold)
+      ) {
         _maybeReconcileOrQueue(chainId, vault, tr);
       }
     }
@@ -404,6 +483,7 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
         vault
       );
       if (ready) {
+        poolReconcileRequestedAt[chainId] = 0;
         poolDirection[chainId] = directionFor(free, poolDirection[chainId]);
         poolObservedAt[chainId] = block.timestamp;
       }
@@ -412,11 +492,32 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
     }
     VaultTracker storage tr = trackers[chainId][vault];
     if (tr.merchantId != 0) {
-      tr.pendingIncoming = 0;
-      if (!_tryOpenSweep(chainId, vault)) {
-        if (coordinator.activeMatch(poolId) != 0) _enqueue(chainId, vault);
-        else _drainQueue();
+      (
+        bool srcReady,
+        uint256 srcCash,
+        uint256 srcFree,
+        ,
+        uint256 snapBlock,
+
+      ) = coordinator.observation(chainId, vault);
+      if (srcReady) {
+        vaultReconcileRequestedAt[chainId][vault] = 0;
+        if (snapBlock >= latestIncomingBlock[chainId][vault]) {
+          tr.pendingIncoming = 0;
+        }
       }
+      if (_tryOpenSweep(chainId, vault)) return;
+      if (_shouldDeferSweep(chainId, vault, tr, srcReady, srcCash, srcFree)) {
+        _enqueue(chainId, vault);
+        if (!_poolsReady()) _reconcileStalePools();
+      } else if (
+        tr.pendingIncoming > 0 &&
+        _meetsIncomingThreshold(chainId, vault, tr, srcCash)
+      ) {
+        _reconcileVault(chainId, vault, tr);
+        _reconcileStalePools();
+      }
+      _drainQueue();
       return;
     }
     _drainQueue();
@@ -427,22 +528,29 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
     address owner,
     uint256 chainId,
     address vault
-  ) private {
+  ) private returns (bool enrolledNow) {
     address bound = coordinator.merchantVaults(merchantId, chainId);
     if (bound == address(0)) {
-      if (!mandates.authorizesEnrollment(merchantId, chainId, vault)) return;
-      try coordinator.enrollMerchant(owner, chainId, vault) {
-        _subscribeVault(merchantId, owner, chainId, vault);
-      } catch {
-        return;
+      if (!mandates.authorizesEnrollment(merchantId, chainId, vault)) {
+        return false;
       }
-      return;
+      try coordinator.enrollMerchant(owner, chainId, vault) {
+        try
+          this.subscribeVaultInternal(merchantId, owner, chainId, vault)
+        {} catch {}
+        return true;
+      } catch {
+        return false;
+      }
     }
     if (bound == vault && !trackers[chainId][vault].subscribed) {
       if (mandates.authorizesEnrollment(merchantId, chainId, vault)) {
-        _subscribeVault(merchantId, owner, chainId, vault);
+        try
+          this.subscribeVaultInternal(merchantId, owner, chainId, vault)
+        {} catch {}
       }
     }
+    return false;
   }
 
   function _subscribeVault(
@@ -497,16 +605,12 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
     address vault,
     VaultTracker storage tr
   ) private {
-    (uint256 cfgRev, TreasuryMandates.SourceRule memory rule) = mandates
-      .sourceRule(tr.merchantId, chainId);
-    uint256 currentRev = mandates.revision(tr.merchantId);
-    if (
-      currentRev == 0 ||
-      cfgRev != currentRev ||
-      rule.poolId != poolId ||
-      rule.sourceVault != vault ||
-      rule.expiresAt <= block.timestamp
-    ) return;
+    (bool validRule, , TreasuryMandates.SourceRule memory rule) = _validRule(
+      tr.merchantId,
+      chainId,
+      vault
+    );
+    if (!validRule) return;
 
     (, uint256 observedCash, , , , ) = coordinator.observation(chainId, vault);
     if (observedCash + tr.pendingIncoming < rule.accumulationThreshold) return;
@@ -527,15 +631,37 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
       _enqueue(chainId, vault);
       return;
     }
-    if (
+    _reconcileVault(chainId, vault, tr);
+    _reconcileStalePools();
+  }
+
+  function _reconcileVault(
+    uint256 chainId,
+    address vault,
+    VaultTracker storage tr
+  ) private returns (bool) {
+    (bool ready, , , , , ) = coordinator.observation(chainId, vault);
+    if (!ready) {
+      uint256 requestedAt = vaultReconcileRequestedAt[chainId][vault];
+      if (
+        requestedAt != 0 &&
+        block.timestamp < requestedAt + INFLIGHT_RECONCILE_TIMEOUT
+      ) return false;
+    } else if (
+      tr.pendingIncoming == 0 &&
       tr.lastReconcileAt != 0 &&
       block.timestamp < tr.lastReconcileAt + RECONCILE_COOLDOWN
-    ) return;
-    tr.lastReconcileAt = block.timestamp;
-    try coordinator.reconcile(chainId, vault) {} catch {
-      return;
+    ) {
+      return false;
     }
-    _reconcileStalePools();
+    vaultReconcileRequestedAt[chainId][vault] = block.timestamp;
+    try coordinator.reconcile(chainId, vault) {
+      tr.lastReconcileAt = block.timestamp;
+      return true;
+    } catch {
+      vaultReconcileRequestedAt[chainId][vault] = 0;
+      return false;
+    }
   }
 
   function _reconcileStalePools() private {
@@ -544,12 +670,15 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
       address pv = coordinator.poolVaults(poolId, cid);
       if (pv == address(0)) continue;
       (bool ready, , , , , ) = coordinator.observation(cid, pv);
+      if (_isPoolFresh(cid, ready)) continue;
+      uint256 requestedAt = poolReconcileRequestedAt[cid];
       if (
-        !ready ||
-        poolObservedAt[cid] == 0 ||
-        block.timestamp > poolObservedAt[cid] + pricing.freshnessSeconds
-      ) {
-        try coordinator.reconcile(cid, pv) {} catch {}
+        requestedAt != 0 &&
+        block.timestamp < requestedAt + INFLIGHT_RECONCILE_TIMEOUT
+      ) continue;
+      poolReconcileRequestedAt[cid] = block.timestamp;
+      try coordinator.reconcile(cid, pv) {} catch {
+        poolReconcileRequestedAt[cid] = 0;
       }
     }
   }
@@ -568,16 +697,12 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
     VaultTracker storage tr = trackers[sourceChainId][sourceVault];
     if (!tr.subscribed || tr.merchantId == 0) return false;
 
-    (uint256 cfgRev, TreasuryMandates.SourceRule memory rule) = mandates
-      .sourceRule(tr.merchantId, sourceChainId);
-    uint256 currentRev = mandates.revision(tr.merchantId);
-    if (
-      currentRev == 0 ||
-      cfgRev != currentRev ||
-      rule.poolId != poolId ||
-      rule.sourceVault != sourceVault ||
-      rule.expiresAt <= block.timestamp
-    ) return false;
+    (
+      bool validRule,
+      uint256 currentRev,
+      TreasuryMandates.SourceRule memory rule
+    ) = _validRule(tr.merchantId, sourceChainId, sourceVault);
+    if (!validRule) return false;
 
     (bool srcReady, uint256 srcCash, uint256 srcFree, , , ) = coordinator
       .observation(sourceChainId, sourceVault);
@@ -617,7 +742,16 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
       rule.destinationChainId,
       dstPool
     );
-    if (!spReady || !dpReady) return q;
+    if (
+      !_isPoolFresh(sourceChainId, spReady) ||
+      !_isPoolFresh(rule.destinationChainId, dpReady)
+    ) return q;
+    if (poolObservedAt[sourceChainId] == 0) {
+      poolObservedAt[sourceChainId] = block.timestamp;
+    }
+    if (poolObservedAt[rule.destinationChainId] == 0) {
+      poolObservedAt[rule.destinationChainId] = block.timestamp;
+    }
 
     Direction srcDir = directionFor(spFree, poolDirection[sourceChainId]);
     Direction dstDir = directionFor(
@@ -726,27 +860,139 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
       shareRegister.gated() ||
       coordinator.paused(poolId)
     ) return;
+    if (!_poolsReady()) {
+      if (queueHead < queueTail) _reconcileStalePools();
+      return;
+    }
     uint256 attempts;
-    while (queueHead < queueTail && attempts < 8) {
+    uint256 initialTail = queueTail;
+    while (queueHead < initialTail && attempts < 8) {
       QueuedVault memory item = queue[queueHead];
       delete queue[queueHead++];
       bytes32 key = keccak256(abi.encode(item.chainId, item.vault));
       inQueue[key] = false;
       ++attempts;
+      if (coordinator.sourceLock(item.chainId, item.vault) != 0) {
+        _enqueue(item.chainId, item.vault);
+        continue;
+      }
       if (_tryOpenSweep(item.chainId, item.vault)) return;
       VaultTracker storage tr = trackers[item.chainId][item.vault];
       if (tr.subscribed && tr.merchantId != 0) {
-        (bool ready, , , , , ) = coordinator.observation(
+        (bool ready, uint256 cash, , , , ) = coordinator.observation(
           item.chainId,
           item.vault
         );
-        if (!ready || tr.pendingIncoming > 0) {
-          tr.lastReconcileAt = block.timestamp;
-          try coordinator.reconcile(item.chainId, item.vault) {} catch {}
-          return;
+        (
+          bool validRule,
+          ,
+          TreasuryMandates.SourceRule memory rule
+        ) = _validRule(tr.merchantId, item.chainId, item.vault);
+        if (
+          validRule &&
+          ((!ready && tr.pendingIncoming == 0 && cash == 0) ||
+            ((!ready || tr.pendingIncoming > 0) &&
+              cash + tr.pendingIncoming >= rule.accumulationThreshold))
+        ) {
+          _reconcileStalePools();
+          if (_reconcileVault(item.chainId, item.vault, tr)) return;
         }
       }
     }
+  }
+
+  function _shouldDeferSweep(
+    uint256 chainId,
+    address vault,
+    VaultTracker storage tr,
+    bool srcReady,
+    uint256 srcCash,
+    uint256 srcFree
+  ) private view returns (bool) {
+    if (!tr.subscribed || tr.merchantId == 0) return false;
+    (bool validRule, , TreasuryMandates.SourceRule memory rule) = _validRule(
+      tr.merchantId,
+      chainId,
+      vault
+    );
+    if (!validRule) return false;
+    bool balanceEligible =
+      !srcReady ||
+        (srcCash >= rule.accumulationThreshold &&
+          srcFree >= rule.grossLot + rule.operatingFloor) ||
+        (tr.pendingIncoming > 0 &&
+          srcCash + tr.pendingIncoming >= rule.accumulationThreshold);
+    if (!balanceEligible) return false;
+    return
+      coordinator.activeMatch(poolId) != 0 ||
+      coordinator.sourceLock(chainId, vault) != 0 ||
+      shareRegister.gated() ||
+      coordinator.paused(poolId) ||
+      !_poolsReady();
+  }
+
+  function _meetsIncomingThreshold(
+    uint256 chainId,
+    address vault,
+    VaultTracker storage tr,
+    uint256 srcCash
+  ) private view returns (bool) {
+    if (!tr.subscribed || tr.merchantId == 0) return false;
+    (bool validRule, , TreasuryMandates.SourceRule memory rule) = _validRule(
+      tr.merchantId,
+      chainId,
+      vault
+    );
+    if (!validRule) return false;
+    return srcCash + tr.pendingIncoming >= rule.accumulationThreshold;
+  }
+
+  function _validRule(
+    bytes32 merchantId,
+    uint256 chainId,
+    address vault
+  )
+    private
+    view
+    returns (
+      bool ok,
+      uint256 currentRev,
+      TreasuryMandates.SourceRule memory rule
+    )
+  {
+    if (merchantId == 0) return (false, 0, rule);
+    uint256 cfgRev;
+    (cfgRev, rule) = mandates.sourceRule(merchantId, chainId);
+    currentRev = mandates.revision(merchantId);
+    if (
+      currentRev == 0 ||
+      cfgRev != currentRev ||
+      rule.poolId != poolId ||
+      rule.sourceVault != vault ||
+      rule.expiresAt <= block.timestamp
+    ) return (false, 0, rule);
+    ok = true;
+  }
+
+  function _poolsReady() private view returns (bool) {
+    for (uint256 i; i < 2; ++i) {
+      uint256 cid = chainIds[i];
+      address pv = coordinator.poolVaults(poolId, cid);
+      if (pv == address(0)) return false;
+      (bool ready, , , , , ) = coordinator.observation(cid, pv);
+      if (!_isPoolFresh(cid, ready)) return false;
+    }
+    return true;
+  }
+
+  function _isPoolFresh(uint256 cid, bool ready) private view returns (bool) {
+    if (!ready) return false;
+    if (
+      pricing.freshnessSeconds > 0 &&
+      poolObservedAt[cid] != 0 &&
+      block.timestamp > poolObservedAt[cid] + pricing.freshnessSeconds
+    ) return false;
+    return true;
   }
 
   function _isPoolChain(uint256 chainId) private view returns (bool) {

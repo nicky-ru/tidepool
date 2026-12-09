@@ -2,7 +2,7 @@
 
 ## Current release (`v0.3` in progress — Zero Worker · Zero Indexer)
 
-- **Protocol & Contracts:** Pooled two-chain settlement (`PooledRouter`, `PoolVault`, `PooledCoordinator`, `TreasuryMandates`, `PoolShareRegister`, `SweepAutomator`) with pure event-driven on-chain Sweep automation on Reactive Lasna (no worker, no Cron, no indexer). `pooled-testnet-003` ready for testnet deployment; `pooled-testnet-002` evidence preserved below.
+- **Protocol & Contracts:** Pooled two-chain settlement (`PooledRouter`, `PoolVault`, `PooledCoordinator`, `TreasuryMandates`, `PoolShareRegister`, `SweepAutomator`) with pure event-driven on-chain Sweep automation on Reactive Lasna (no worker, no Cron, no indexer). `pooled-testnet-004` deployed on Base Sepolia (`84532`), Unichain Sepolia (`1301`), and Reactive Lasna (`5318007`); `pooled-testnet-002` evidence preserved below.
 - **Autonomous Agent Onboarding:** x402-gated treasury setup API (`/api/v02/agent`, `/api/v02/agent/openapi.json`, `/api/v02/treasury-setups`) and resumable CLI (`agent:setup`) with direct-RPC status reads.
 - **Web App:** Direct-RPC `/treasury`, `/pools`, `/liquidity`, and `/operator/v02` (including `SweepAutomator` reserve tracking and client-side corrective rebalancing).
 

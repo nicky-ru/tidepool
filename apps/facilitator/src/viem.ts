@@ -46,8 +46,8 @@ export function makeViemNetworkSigner(
     receipt: async (hash, paymentKey) => {
       const r = await client.waitForTransactionReceipt({
         hash,
-        timeout: 15000,
-        retryCount: 0,
+        timeout: 25_000,
+        retryCount: 2,
       });
       await store.recordSponsorship?.(paymentKey, {
         chainId,

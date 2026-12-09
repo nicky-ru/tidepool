@@ -10,8 +10,9 @@ import {
   pooledServiceEnvironment,
 } from '@reactive402/shared/pooled';
 import { pooledMerchantApp } from './pooled-payments.js';
-import { mountPooledEndpoints } from './pooled-endpoints.js';
+import { FileEndpointStore, mountPooledEndpoints } from './pooled-endpoints.js';
 import { SqliteResourceStore } from './index.js';
+import { mountV1Api } from './v1-onboard.js';
 const { deployment, clients, keys, dynamicKey, loadEndpoint } =
   await pooledServiceEnvironment(process.env, (path) => readFile(path, 'utf8'));
 const facilitatorUrl = process.env.FACILITATOR_URL ?? 'http://127.0.0.1:3002';
@@ -35,12 +36,15 @@ const app = pooledMerchantApp({
 const agent = express();
 mountAgentDiscovery(agent, deployment, clients);
 const endpointDir = process.env.POOLED_ENDPOINT_DIRECTORY;
-if (endpointDir) {
+const endpointStore = endpointDir ? new FileEndpointStore(endpointDir) : null;
+const setupStore = new SqliteAgentSetupStore(store.db);
+if (endpointStore) {
   mountAgentApi(agent, {
     deployment,
     clients,
-    setupStore: new SqliteAgentSetupStore(store.db),
-    preferenceStore: new FileAgentPreferenceStore(endpointDir),
+    setupStore,
+    preferenceStore: new FileAgentPreferenceStore(endpointDir!),
+    endpointStore,
     facilitatorUrl,
     dynamicKey,
     acceptance,
@@ -51,10 +55,19 @@ if (endpointDir) {
   });
 }
 app.use('/api/v02', agent);
+mountV1Api(app, {
+  deployment,
+  clients,
+  acceptance,
+  endpointStore,
+  onboardStore: setupStore,
+  facilitatorUrl,
+  dynamicKey,
+});
 const closeEndpoints = mountPooledEndpoints(
   app,
   acceptance,
-  process.env.POOLED_ENDPOINT_DIRECTORY!,
+  endpointStore ?? endpointDir!,
 );
 const server = app.listen(Number(process.env.PORT ?? 3001), '127.0.0.1', () =>
   console.log('Merchant API listening on loopback'),
@@ -63,6 +76,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const)
   process.once(signal, () => {
     server.close(() => {
       closeEndpoints();
+      endpointStore?.close();
       store.close();
     });
   });

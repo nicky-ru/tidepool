@@ -42,6 +42,7 @@ import {
 } from './gateway.js';
 import type { AgentPreferenceStore } from './agent-preferences.js';
 import type { AgentSetupStore, StoredJob } from './agent-store.js';
+import type { EndpointStore } from './pooled-endpoints.js';
 
 class CheckoutError extends Error {
   constructor(
@@ -338,6 +339,7 @@ export interface AgentApiOptions {
   clients: ReadonlyMap<number, PublicClient>;
   setupStore: AgentSetupStore;
   preferenceStore: AgentPreferenceStore;
+  endpointStore?: EndpointStore;
   facilitatorUrl: string;
   dynamicKey: string | undefined;
   acceptance: PooledAcceptance;
@@ -349,6 +351,7 @@ export function mountAgentApi(app: Express, options: AgentApiOptions) {
     clients,
     setupStore,
     preferenceStore,
+    endpointStore,
     facilitatorUrl,
     dynamicKey,
     acceptance,
@@ -369,7 +372,13 @@ export function mountAgentApi(app: Express, options: AgentApiOptions) {
   mountSetupRoutes(app, {
     deploymentId: deployment.deploymentId,
     store: setupStore,
-    actions: new AgentActions(deployment, clients, preferenceStore),
+    actions: new AgentActions(
+      deployment,
+      clients,
+      preferenceStore,
+      endpointStore,
+      acceptance,
+    ),
     gateway: new FacilitatorGateway(
       facilitatorUrl,
       pooledFacilitatorCredential(

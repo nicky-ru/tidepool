@@ -1,8 +1,12 @@
 import {
   derivedPooledMerchant,
+  merchantEndpointMessage,
   pooledAbis,
+  type MerchantEndpoint,
+  type PooledAcceptance,
   type PooledDeployment,
   type PooledRoute,
+  type SignedMerchantEndpoint,
 } from '@reactive402/shared/pooled';
 import {
   encodeFunctionData,
@@ -24,6 +28,7 @@ import {
   FileAgentPreferenceStore,
   type AgentPreferenceStore,
 } from './agent-preferences.js';
+import type { EndpointStore } from './pooled-endpoints.js';
 import type { SourceRule } from './pooled-policy.js';
 import { agentJobStatus } from './agent-status.js';
 import { previewAgentFunding } from './agent-funding.js';
@@ -35,6 +40,9 @@ export interface AgentRequest {
   lot: string;
   maximumFee: string;
   validityHours: number;
+  sourceChainId?: number;
+  destinationChainId?: number;
+  destinationRecipient?: Address;
   deposit?: { chainId: number; amount: string; minimumShares: string };
 }
 
@@ -48,7 +56,7 @@ export type AgentAction =
       data: Hex;
       value: '0';
     }
-  | { kind: 'signature'; step: 'preferences'; message: string }
+  | { kind: 'signature'; step: 'preferences' | 'endpoint'; message: string }
   | { kind: 'complete' };
 
 export interface AgentPlan {
@@ -63,6 +71,10 @@ export interface AgentPlan {
   sourceVault: Address | null;
   policyRevision: string | null;
   preferencesPublished: boolean;
+  endpointPublished?: boolean;
+  endpointRevision?: string;
+  endpointIssuedAt?: string;
+  endpointAcceptedChainIds?: number[];
   depositId: Hex | null;
   receipts: Partial<Record<TxStep, Hex>>;
   previewBlocks: Record<string, string>;
@@ -113,6 +125,9 @@ export function parseAgentRequest(
       'lot',
       'maximumFee',
       'validityHours',
+      'sourceChainId',
+      'destinationChainId',
+      'destinationRecipient',
       'deposit',
     ]) ||
     !isAddress(r.owner) ||
@@ -127,6 +142,29 @@ export function parseAgentRequest(
     r.validityHours > 72
   )
     invalid('Invalid owner or Sweep bounds');
+  if (
+    (r.sourceChainId !== undefined &&
+      (!Number.isInteger(r.sourceChainId) ||
+        !chains.includes(r.sourceChainId))) ||
+    (r.destinationChainId !== undefined &&
+      (!Number.isInteger(r.destinationChainId) ||
+        !chains.includes(r.destinationChainId)))
+  )
+    invalid('Invalid Sweep corridor');
+  const effectiveSource = r.sourceChainId ?? chains[0];
+  const effectiveDestination = r.destinationChainId ?? chains[1];
+  if (
+    effectiveSource === undefined ||
+    effectiveDestination === undefined ||
+    effectiveSource === effectiveDestination
+  )
+    invalid('Invalid Sweep corridor');
+  if (
+    r.destinationRecipient !== undefined &&
+    (!isAddress(r.destinationRecipient) ||
+      same(r.destinationRecipient, zeroAddress))
+  )
+    invalid('Invalid destination recipient');
   if (r.deposit !== undefined) {
     const lp = r.deposit;
     if (
@@ -139,7 +177,43 @@ export function parseAgentRequest(
     )
       invalid('Invalid pool deposit terms');
   }
-  return { ...r, owner: getAddress(r.owner) };
+  return {
+    ...r,
+    owner: getAddress(r.owner),
+    ...(r.destinationRecipient !== undefined
+      ? { destinationRecipient: getAddress(r.destinationRecipient) }
+      : {}),
+  };
+}
+
+export function resolveAgentRequestRoutes(
+  deployment: PooledDeployment,
+  request: Pick<
+    AgentRequest,
+    'owner' | 'sourceChainId' | 'destinationChainId' | 'destinationRecipient'
+  >,
+) {
+  const sourceChainId = request.sourceChainId ?? deployment.routes[0]?.chainId;
+  const destinationChainId =
+    request.destinationChainId ?? deployment.routes[1]?.chainId;
+  const sourceRoute = deployment.routes.find(
+    (r) => r.chainId === sourceChainId,
+  );
+  const destinationRoute = deployment.routes.find(
+    (r) => r.chainId === destinationChainId,
+  );
+  if (
+    !sourceRoute ||
+    !destinationRoute ||
+    sourceRoute.chainId === destinationRoute.chainId
+  )
+    invalid('Invalid Sweep corridor');
+  const destinationRecipient = getAddress(
+    request.destinationRecipient ?? request.owner,
+  );
+  if (same(destinationRecipient, zeroAddress))
+    invalid('Invalid destination recipient');
+  return { sourceRoute, destinationRoute, destinationRecipient };
 }
 
 const R = pooledAbis.PooledRouter;
@@ -170,6 +244,8 @@ export class AgentActions {
     readonly deployment: PooledDeployment,
     readonly clients: ReadonlyMap<number, PublicClient>,
     preferences: string | AgentPreferenceStore,
+    readonly endpointStore?: EndpointStore,
+    readonly acceptance?: Pick<PooledAcceptance, 'configuration'>,
   ) {
     this.preferences =
       typeof preferences === 'string'
@@ -209,8 +285,16 @@ export class AgentActions {
       conflict('Route registry mismatch');
   }
 
-  private async canonicalVault(merchantId: Hex, owner: Address) {
-    const route = this.deployment.routes[0]!;
+  private async canonicalVault(
+    merchantId: Hex,
+    owner: Address,
+    sourceChainId?: number,
+  ) {
+    const route =
+      sourceChainId !== undefined
+        ? this.deployment.routes.find((r) => r.chainId === sourceChainId)
+        : this.deployment.routes[0];
+    if (!route) invalid('Unsupported source chain');
     const client = this.client(route.chainId);
     const router = { abi: R, address: route.router };
     const vault = await client.readContract({
@@ -285,7 +369,7 @@ export class AgentActions {
       sourceChainId: BigInt(plan.sourceChainId),
       sourceVault,
       destinationChainId: BigInt(plan.destinationChainId),
-      destinationRecipient: r.owner,
+      destinationRecipient: getAddress(r.destinationRecipient ?? r.owner),
       operatorRecipient: this.deployment.operator,
       operatingFloor: BigInt(r.floor),
       accumulationThreshold: BigInt(r.trigger),
@@ -310,6 +394,10 @@ export class AgentActions {
       input,
       routes.map((r) => r.chainId),
     );
+    const { sourceRoute, destinationRoute } = resolveAgentRequestRoutes(
+      this.deployment,
+      request,
+    );
     const { merchantId } = derivedPooledMerchant(deploymentId, request.owner);
     const coord = this.client(coordinator.chainId);
     const registry = { abi: C, address: coordinator.address };
@@ -331,7 +419,7 @@ export class AgentActions {
             },
           ),
         ),
-        this.canonicalVault(merchantId, request.owner),
+        this.canonicalVault(merchantId, request.owner, sourceRoute.chainId),
         this.policy(merchantId),
         coord.readContract({ ...registry, functionName: 'deploymentId' }),
         coord.readContract({ ...registry, functionName: 'mandates' }),
@@ -348,8 +436,8 @@ export class AgentActions {
       deploymentId,
       merchantId,
       request,
-      sourceChainId: routes[0]!.chainId,
-      destinationChainId: routes[1]!.chainId,
+      sourceChainId: sourceRoute.chainId,
+      destinationChainId: destinationRoute.chainId,
       expectedRevision: state.revision.toString(),
       expiresAt: (state.now + BigInt(request.validityHours) * 3600n).toString(),
       sourceVault,
@@ -383,6 +471,33 @@ export class AgentActions {
         ),
       );
     }
+    if (this.endpointStore) {
+      const existing = await this.endpointStore.load(merchantId);
+      if (
+        existing &&
+        plan.policyRevision &&
+        BigInt(existing.document.expiresAt) > state.now &&
+        existing.document.acceptedChainIds.includes(plan.sourceChainId) &&
+        existing.document.treasury?.policyRevision === plan.policyRevision
+      ) {
+        plan.endpointPublished = true;
+      } else {
+        const wallNow = BigInt(Math.floor(Date.now() / 1000));
+        plan.endpointPublished = false;
+        plan.endpointRevision = (
+          BigInt(existing?.document.revision ?? 0) + 1n
+        ).toString();
+        plan.endpointIssuedAt = (
+          state.now < wallNow ? state.now : wallNow
+        ).toString();
+        plan.endpointAcceptedChainIds = [
+          ...new Set([
+            ...(existing?.document.acceptedChainIds ?? []),
+            plan.sourceChainId,
+          ]),
+        ];
+      }
+    }
     plan.funding = await previewAgentFunding(
       this.deployment,
       this.clients,
@@ -400,6 +515,31 @@ export class AgentActions {
       policyRevision: plan.policyRevision,
       destinationChainId: plan.destinationChainId,
       expiresAt: plan.expiresAt,
+    };
+  }
+
+  private endpoint(plan: AgentPlan): MerchantEndpoint {
+    if (
+      !plan.policyRevision ||
+      !plan.endpointRevision ||
+      !plan.endpointIssuedAt ||
+      !plan.endpointAcceptedChainIds
+    )
+      conflict('Confirm the on-chain mandate and endpoint terms first');
+    return {
+      deploymentId: plan.deploymentId,
+      merchantId: plan.merchantId,
+      endpointId: 'report',
+      owner: plan.request.owner,
+      revision: plan.endpointRevision,
+      issuedAt: plan.endpointIssuedAt,
+      expiresAt: plan.expiresAt,
+      acceptedChainIds: plan.endpointAcceptedChainIds,
+      treasury: {
+        policyRevision: plan.policyRevision,
+        destinationsInPreferenceOrder: [plan.destinationChainId],
+        allowRetainLocally: false,
+      },
     };
   }
 
@@ -421,15 +561,25 @@ export class AgentActions {
   async next(plan: AgentPlan): Promise<AgentAction> {
     const { deployment: d } = this;
     if (plan.deploymentId !== d.deploymentId) conflict('Deployment changed');
-    if (!plan.preferencesPublished) await this.checkState(plan);
+    if (
+      !plan.preferencesPublished ||
+      (this.endpointStore && !plan.endpointPublished)
+    )
+      await this.checkState(plan);
+    const sourceRoute = d.routes.find((r) => r.chainId === plan.sourceChainId);
+    if (!sourceRoute) conflict('Unsupported source chain');
     const sourceVault =
       plan.sourceVault ??
-      (await this.canonicalVault(plan.merchantId, plan.request.owner));
+      (await this.canonicalVault(
+        plan.merchantId,
+        plan.request.owner,
+        plan.sourceChainId,
+      ));
     if (!sourceVault)
       return transaction(
         'vault',
         plan.sourceChainId,
-        d.routes[0]!.router,
+        sourceRoute.router,
         encodeFunctionData({ abi: R, functionName: 'createMerchantVault' }),
       );
     if (!plan.policyRevision)
@@ -444,6 +594,12 @@ export class AgentActions {
         kind: 'signature',
         step: 'preferences',
         message: agentPreferenceMessage(this.preference(plan)),
+      };
+    if (this.endpointStore && !plan.endpointPublished)
+      return {
+        kind: 'signature',
+        step: 'endpoint',
+        message: merchantEndpointMessage(this.endpoint(plan)),
       };
     const lp = plan.request.deposit;
     if (lp && !plan.depositId) {
@@ -490,6 +646,29 @@ export class AgentActions {
       if (!proof.signature || !/^0x[0-9a-fA-F]{130}$/.test(proof.signature))
         invalid('Expected an EOA message signature');
       await this.checkState(plan);
+      if (action.step === 'endpoint') {
+        if (!this.endpointStore || !this.acceptance)
+          throw new AgentActionError(503, 'Endpoint store unavailable');
+        const document = this.endpoint(plan);
+        if (merchantEndpointMessage(document) !== action.message)
+          conflict('Stale endpoint signature request');
+        const record: SignedMerchantEndpoint = {
+          document,
+          signature: proof.signature,
+        };
+        try {
+          await this.acceptance.configuration(plan.merchantId, record);
+        } catch (error) {
+          invalid(
+            error instanceof Error
+              ? error.message
+              : 'Endpoint authorization failed',
+          );
+        }
+        const saved = await this.endpointStore.save(plan.merchantId, record);
+        if (saved.status === 409) conflict('endpoint_revision_conflict');
+        return { ...plan, endpointPublished: true };
+      }
       const pref = this.preference(plan);
       if (agentPreferenceMessage(pref) !== action.message)
         conflict('Stale preference signature request');
@@ -548,6 +727,7 @@ export class AgentActions {
       const vault = await this.canonicalVault(
         plan.merchantId,
         plan.request.owner,
+        plan.sourceChainId,
       );
       if (!created || !vault || !same(vault, created.args.vault))
         invalid('Canonical vault creation evidence missing');
@@ -572,6 +752,7 @@ export class AgentActions {
       updated.sourceVault = await this.canonicalVault(
         plan.merchantId,
         plan.request.owner,
+        plan.sourceChainId,
       );
       await this.checkState(updated);
     } else if (action.step === 'deposit') {

@@ -155,14 +155,43 @@ contract PooledRouter is AbstractPayer, ReentrancyGuard {
     emit VaultAdmitted(id, vault, false);
   }
   function createMerchantVault() external returns (address vault) {
-    bytes32 id = PoolProtocol.merchantId(deploymentId, msg.sender);
+    return _createMerchantVault(msg.sender);
+  }
+  function createMerchantVaultFor(
+    address owner
+  ) external returns (address vault) {
+    return _createMerchantVault(owner);
+  }
+  function predictMerchantVault(address owner) external view returns (address) {
+    if (owner == address(0)) revert InvalidTerms();
+    bytes32 salt = PoolProtocol.merchantId(deploymentId, owner);
+    bytes32 initCodeHash = keccak256(
+      abi.encodePacked(
+        type(Vault).creationCode,
+        abi.encode(owner, address(this), token)
+      )
+    );
+    return
+      address(
+        uint160(
+          uint256(
+            keccak256(
+              abi.encodePacked(bytes1(0xff), address(this), salt, initCodeHash)
+            )
+          )
+        )
+      );
+  }
+  function _createMerchantVault(address owner) private returns (address vault) {
+    if (owner == address(0)) revert InvalidTerms();
+    bytes32 id = PoolProtocol.merchantId(deploymentId, owner);
     if (merchantVault[id] != address(0)) revert InvalidState();
-    vault = address(new Vault(msg.sender, address(this), token));
+    vault = address(new Vault{salt: id}(owner, address(this), token));
     merchantVault[id] = vault;
     canonicalMerchant[vault] = id;
     vaultParticipant[vault] = id;
     admittedVault[vault] = true;
-    emit MerchantVaultCreated(id, msg.sender, vault);
+    emit MerchantVaultCreated(id, owner, vault);
   }
   function _admitSource(bytes32 participant, address vault) private {
     Vault v = Vault(vault);

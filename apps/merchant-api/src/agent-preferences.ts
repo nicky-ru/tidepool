@@ -91,7 +91,7 @@ export async function validateAgentPreferenceRecord(
       deployment.deploymentId.toLowerCase() ||
     document.merchantId.toLowerCase() !== merchant.merchantId.toLowerCase() ||
     document.owner.toLowerCase() !== merchant.owner.toLowerCase() ||
-    document.destinationChainId !== deployment.routes[1]?.chainId ||
+    !deployment.routes.some((r) => r.chainId === document.destinationChainId) ||
     !/^[1-9]\d{0,77}$/.test(document.expiresAt) ||
     BigInt(document.expiresAt) <= now ||
     !(await verifyMessage({

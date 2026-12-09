@@ -25,7 +25,11 @@ import {
   TransactionReceiptNotFoundError,
 } from 'viem';
 
-import type { AgentAction, AgentRequest } from './agent-actions.js';
+import {
+  resolveAgentRequestRoutes,
+  type AgentAction,
+  type AgentRequest,
+} from './agent-actions.js';
 type RequestedSetup = AgentRequest;
 type AgentTransaction = Extract<AgentAction, { kind: 'transaction' }>;
 export interface SignedStep {
@@ -35,7 +39,7 @@ export interface SignedStep {
   maximumCost: string;
 }
 // Public signing targets are pinned to the canonical pooledTestnetDeployment
-// (pooled-testnet-003) exported by @reactive402/shared/pooled.
+// (pooled-testnet-004) exported by @reactive402/shared/pooled.
 export function checkedDeployment(manifest: unknown, entry: string) {
   const d = parsePooledDeployment(JSON.stringify(manifest));
   if (d.release === 'local-v02-001') {
@@ -96,8 +100,11 @@ async function walletPolicy(
   policyExpiry: bigint,
   overrides: Record<string, string>,
 ) {
-  const [source, destination] = d.routes;
-  if (!source || !destination) throw Error('Missing routes');
+  const {
+    sourceRoute: source,
+    destinationRoute: destination,
+    destinationRecipient,
+  } = resolveAgentRequestRoutes(d, request);
   const rpc = createPublicClient(agentNetwork(source.chainId, overrides));
   if ((await rpc.getChainId()) !== source.chainId)
     throw Error('Wrong vault RPC chain');
@@ -138,7 +145,7 @@ async function walletPolicy(
     sourceChainId: BigInt(source.chainId),
     sourceVault: vault,
     destinationChainId: BigInt(destination.chainId),
-    destinationRecipient: request.owner,
+    destinationRecipient,
     operatorRecipient: d.operator,
     poolId: d.pool.poolId,
     accumulationThreshold: BigInt(request.trigger),
@@ -196,10 +203,8 @@ export async function checkAgentTransaction(
   expectedRevision: bigint,
   overrides: Record<string, string>,
 ) {
-  const source = d.routes.find((r) => [84532, 31337].includes(r.chainId));
-  const destination = d.routes.find((r) => [1301, 31338].includes(r.chainId));
-  if (!source || !destination || action.value !== '0')
-    throw Error('Invalid route or native transfer');
+  const { sourceRoute: source } = resolveAgentRequestRoutes(d, request);
+  if (action.value !== '0') throw Error('Invalid route or native transfer');
   let target: Address, data: Hex, chainId: number;
   if (action.step === 'vault') {
     target = source.router;
@@ -272,7 +277,10 @@ export async function signStep(
     type: 'eip1559',
   });
   const cost = req.gas * req.maxFeePerGas;
-  if (cost > budget) throw Error('Native gas budget exceeded');
+  if (cost > budget)
+    throw Error(
+      `Native gas budget exceeded on chain ${action.chainId}: cost ${cost} wei > budget ${budget} wei (gas=${req.gas}, maxFeePerGas=${req.maxFeePerGas})`,
+    );
   const raw = await wallet.signTransaction(req);
   return {
     raw,

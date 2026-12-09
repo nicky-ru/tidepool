@@ -250,8 +250,16 @@ describe('demo-swarm HD derivation and atomic USDC math', () => {
 });
 
 describe('demo-swarm challenge validation and execution', () => {
-  test('fails on price mismatch before any payment is attempted', async () => {
+  test('fails on price mismatch and includes body text on non-402 challenge errors', async () => {
     const plan = parsePlan('base:10,unichain:1', localDeployment);
+    await expect(
+      inspectChallenge(
+        RESOURCE_URL,
+        plan,
+        100_000n,
+        async () => new Response('service unavailable', { status: 503 }),
+      ),
+    ).rejects.toThrow(/got HTTP 503: service unavailable/);
     await expect(
       inspectChallenge(RESOURCE_URL, plan, 100_000n, async () =>
         makeChallengeResponse({ 31337: '10000', 31338: '10000' }),
@@ -259,6 +267,85 @@ describe('demo-swarm challenge validation and execution', () => {
     ).rejects.toThrow(
       /Price mismatch on Base.*expected 100000.*requires 10000/,
     );
+  });
+
+  test('runs swarm sequentially in buyer order with no concurrent overlap', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'reactive402-swarm-seq-'));
+    cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+    const outPath = join(dir, 'swarm-seq.json');
+
+    const accepts: PooledAcceptanceOption[] = [31337].map((chainId) => ({
+      scheme: 'exact',
+      network: `eip155:${chainId}`,
+      amount: '10000',
+      asset: address(101),
+      payTo: address(201),
+      maxTimeoutSeconds: 300,
+      extra: {
+        name: 'USD Coin',
+        version: '2',
+        revision: '1',
+        deploymentId: zeroHash,
+        merchantId: MERCHANT_ID,
+        endpointId: 'report',
+      },
+    }));
+
+    let active = 0;
+    let maxActive = 0;
+    const order: string[] = [];
+    const summary = await runSwarm(
+      {
+        plan: 'base:3',
+        amount: 10_000n,
+        fund: false,
+        sequential: true,
+        delayMs: 5,
+        out: outPath,
+        seed: 7,
+        url: RESOURCE_URL,
+        help: false,
+      },
+      {
+        env: { SWARM_MNEMONIC: TEST_MNEMONIC },
+        useColor: false,
+        log: () => {},
+        fetchImpl: async () => makeChallengeResponse({ 31337: '10000' }),
+        loadContext: async () => ({
+          deployment: localDeployment,
+          clients: new Map(),
+          chains: new Map(),
+          accepts,
+        }),
+        executePurchase: async ({ buyer }) => {
+          active++;
+          maxActive = Math.max(maxActive, active);
+          order.push(buyer.persona);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          active--;
+          return new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: {
+              'payment-response': encodePaymentResponseHeader({
+                success: true,
+                transaction: ('0x' +
+                  String(buyer.hdIndex + 1).padStart(64, 'b')) as Hex,
+                network: `eip155:${buyer.chainId}`,
+              }),
+            },
+          });
+        },
+      },
+    );
+
+    expect(maxActive).toBe(1);
+    expect(order).toEqual([
+      'research-bot-01',
+      'research-bot-02',
+      'research-bot-03',
+    ]);
+    expect(summary.succeeded).toBe(3);
+    expect(summary.failed).toBe(0);
   });
 
   test('runs swarm once per buyer with no retries and writes JSON summary', async () => {

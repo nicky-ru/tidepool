@@ -17,6 +17,7 @@ import { mountAgentApi } from './agent-api.js';
 import { mountAgentDiscovery } from './agent-discovery.js';
 import { PostgresMerchantStore } from './pg-store.js';
 import { pooledMerchantApp } from './pooled-payments.js';
+import { mountV1Api } from './v1-onboard.js';
 
 const readMethods = new Set([
   'eth_blockNumber',
@@ -57,9 +58,11 @@ function buildHostedApp(): Express {
       chain.id,
       createPublicClient({
         chain,
+        batch: { multicall: true },
         transport: http(rpcUrlForChain(chain.id), {
           timeout: 10_000,
-          retryCount: 0,
+          retryCount: 2,
+          retryDelay: 250,
         }),
       }),
     ]),
@@ -172,7 +175,14 @@ function buildHostedApp(): Express {
     const acceptance = new PooledAcceptance(
       deployment,
       clients,
-      (merchantId) => store.loadEndpoint(merchantId),
+      async (merchantId) => {
+        const record = await store.load(merchantId);
+        if (!record)
+          throw Object.assign(new Error('Endpoint not found'), {
+            code: 'ENOENT',
+          });
+        return record;
+      },
       (scope, revision, digest) =>
         store.recordRevision(scope, revision, digest),
     );
@@ -218,7 +228,7 @@ function buildHostedApp(): Express {
         return;
       }
       try {
-        const result = await store.saveEndpoint(merchantId, record);
+        const result = await store.save(merchantId, record);
         if (result.status === 200) res.json(result.record);
         else res.status(409).json({ error: 'endpoint_revision_conflict' });
       } catch {
@@ -237,6 +247,7 @@ function buildHostedApp(): Express {
       clients,
       setupStore: store,
       preferenceStore: store.preferenceStore(),
+      endpointStore: store,
       facilitatorUrl,
       dynamicKey: process.env.POOLED_PERMISSIONLESS_FACILITATOR_KEY,
       acceptance,
@@ -253,6 +264,24 @@ function buildHostedApp(): Express {
         facilitatorUrl,
       }),
     );
+
+    mountV1Api(root, {
+      deployment,
+      clients,
+      acceptance,
+      endpointStore: store,
+      onboardStore: store,
+      facilitatorUrl,
+      dynamicKey: process.env.POOLED_PERMISSIONLESS_FACILITATOR_KEY,
+      ...(process.env.AGENT_PUBLIC_BASE_URL
+        ? {
+            publicOnboardUrl: new URL(
+              '/api/v1/onboard',
+              process.env.AGENT_PUBLIC_BASE_URL,
+            ).href,
+          }
+        : {}),
+    });
   } else {
     agent.use('/treasury-setups', (_req, res) => {
       res.status(503).json({ error: 'database_not_configured', ready: false });
@@ -261,6 +290,7 @@ function buildHostedApp(): Express {
     v02.use('/merchants', (_req, res) => {
       res.status(503).json({ error: 'database_not_configured', ready: false });
     });
+    mountV1Api(root, { deployment, clients });
   }
 
   root.use('/api/v02', v02);

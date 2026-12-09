@@ -28,7 +28,9 @@ import {
 import type { AgentPlan, AgentRequest } from './agent-actions.js';
 import {
   derivedPooledMerchant,
+  merchantEndpointMessage,
   pooledTestnetDeployment,
+  type SignedMerchantEndpoint,
 } from '@reactive402/shared/pooled';
 import {
   setupOrderMessage,
@@ -112,7 +114,10 @@ function fakePgPool(db: DatabaseSync): PgPoolLike {
   };
 }
 
-async function fixture(backend: 'sqlite' | 'postgres' = 'sqlite') {
+async function fixture(
+  backend: 'sqlite' | 'postgres' = 'sqlite',
+  customActions?: Parameters<typeof mountSetupRoutes>[1]['actions'],
+) {
   const db = new DatabaseSync(':memory:');
   const pgStore =
     backend === 'postgres' ? new PostgresMerchantStore(fakePgPool(db)) : null;
@@ -128,7 +133,7 @@ async function fixture(backend: 'sqlite' | 'postgres' = 'sqlite') {
     deploymentId: zeroHash,
     fee: async () => fee,
     now: () => clock,
-    actions: {
+    actions: customActions ?? {
       prepare: async (r) => ({
         request: r as AgentRequest,
         deploymentId: zeroHash,
@@ -409,4 +414,150 @@ test('PostgresMerchantStore persists signed agent preferences and includes setup
       amount: '10000',
     },
   ]);
+});
+
+test('PostgresMerchantStore fast-paths matching recordRevision and persists endpoints', async () => {
+  const db = new DatabaseSync(':memory:');
+  cleanup.push(async () => db.close());
+  const pool = fakePgPool(db);
+  let connectCount = 0;
+  const countingPool: PgPoolLike = {
+    query: pool.query,
+    connect: async () => {
+      connectCount++;
+      return pool.connect();
+    },
+  };
+  const store = new PostgresMerchantStore(countingPool);
+  const scope = 'scope:1';
+  await store.recordRevision(scope, '1', 'digest-1');
+  expect(connectCount).toBe(1);
+  // Matching (revision, digest) hits fast read-only query without connect/BEGIN.
+  await store.recordRevision(scope, '1', 'digest-1');
+  expect(connectCount).toBe(1);
+  // Conflicting digest or lower revision falls through to transaction and throws.
+  await expect(store.recordRevision(scope, '1', 'digest-2')).rejects.toThrow(
+    'replay or conflict',
+  );
+  expect(connectCount).toBe(2);
+
+  const merchant = derivedPooledMerchant(
+    pooledTestnetDeployment.deploymentId,
+    buyer.address,
+  );
+  expect(await store.load(merchant.merchantId)).toBeNull();
+  const doc = {
+    deploymentId: pooledTestnetDeployment.deploymentId,
+    merchantId: merchant.merchantId,
+    endpointId: 'report' as const,
+    owner: buyer.address,
+    revision: '1',
+    issuedAt: '1700000000',
+    expiresAt: '1700003600',
+    acceptedChainIds: [84532],
+    treasury: {
+      policyRevision: '1',
+      destinationsInPreferenceOrder: [1301],
+      allowRetainLocally: false,
+    },
+  };
+  const record: SignedMerchantEndpoint = {
+    document: doc,
+    signature: await buyer.signMessage({
+      message: merchantEndpointMessage(doc),
+    }),
+  };
+  expect(await store.save(merchant.merchantId, record)).toEqual({
+    status: 200,
+    record,
+  });
+  expect(await store.load(merchant.merchantId)).toEqual(record);
+  expect(
+    await store.save(merchant.merchantId, {
+      ...record,
+      document: { ...doc, acceptedChainIds: [84532, 1301] },
+    }),
+  ).toEqual({ status: 409 });
+});
+
+test('setup routes progress through preferences and endpoint signature steps', async () => {
+  const clock = Math.floor(Date.now() / 1000);
+  const savedEndpoints: SignedMerchantEndpoint[] = [];
+  const t = await fixture('sqlite', {
+    prepare: async (r) => ({
+      request: r as AgentRequest,
+      deploymentId: zeroHash,
+      merchantId: zeroHash,
+      sourceChainId: 31337,
+      destinationChainId: 31338,
+      expectedRevision: '0',
+      expiresAt: String(clock + 86400),
+      sourceVault: buyer.address,
+      policyRevision: '1',
+      preferencesPublished: false,
+      endpointPublished: false,
+      endpointRevision: '1',
+      endpointIssuedAt: String(clock),
+      endpointAcceptedChainIds: [31337],
+      depositId: null,
+      receipts: {},
+      previewBlocks: { '31337': '0' },
+    }),
+    next: async (plan) =>
+      !plan.preferencesPublished
+        ? { kind: 'signature', step: 'preferences', message: 'pref-msg' }
+        : !plan.endpointPublished
+          ? { kind: 'signature', step: 'endpoint', message: 'endpoint-msg' }
+          : { kind: 'complete' },
+    confirm: async (plan, action, { signature }) => {
+      if (action.kind !== 'signature' || !signature)
+        throw Error('Expected signature');
+      if (action.step === 'preferences')
+        return { ...plan, preferencesPublished: true };
+      savedEndpoints.push({
+        document: {
+          deploymentId: zeroHash,
+          merchantId: zeroHash,
+          endpointId: 'report',
+          owner: buyer.address,
+          revision: '1',
+          issuedAt: String(clock),
+          expiresAt: plan.expiresAt,
+          acceptedChainIds: [31337],
+        },
+        signature,
+      });
+      return { ...plan, endpointPublished: true };
+    },
+  });
+  const first = await t.preview();
+  const payment = await t.pay(first.quote);
+  const job = (await (await payment.checkout()).json()) as {
+    jobId: Hex;
+    accessToken: string;
+  };
+  const h = { authorization: 'Bearer ' + job.accessToken };
+  const firstStatus = (await (
+    await t.http('/' + job.jobId, undefined, h)
+  ).json()) as { action: { step: string } };
+  expect(firstStatus.action.step).toBe('preferences');
+  const prefSig = await buyer.signMessage({ message: 'pref-msg' });
+  const afterPref = (await (
+    await t.http(
+      '/' + job.jobId + '/steps/preferences',
+      { signature: prefSig },
+      h,
+    )
+  ).json()) as { action: { step: string } };
+  expect(afterPref.action.step).toBe('endpoint');
+  const endpointSig = await buyer.signMessage({ message: 'endpoint-msg' });
+  const afterEndpoint = (await (
+    await t.http(
+      '/' + job.jobId + '/steps/endpoint',
+      { signature: endpointSig },
+      h,
+    )
+  ).json()) as { action: { kind: string } };
+  expect(afterEndpoint.action.kind).toBe('complete');
+  expect(savedEndpoints).toHaveLength(1);
 });

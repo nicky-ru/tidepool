@@ -7,14 +7,94 @@ import {
   type PooledAcceptance,
   type SignedMerchantEndpoint,
 } from '@reactive402/shared/pooled';
+import type { Hex } from 'viem';
+
+export interface EndpointStore {
+  load(merchantId: Hex): Promise<SignedMerchantEndpoint | null>;
+  save(
+    merchantId: Hex,
+    record: SignedMerchantEndpoint,
+  ): Promise<{ status: 200; record: SignedMerchantEndpoint } | { status: 409 }>;
+}
+
+export class FileEndpointStore implements EndpointStore {
+  private readonly lock: DatabaseSync;
+
+  constructor(private readonly directory: string) {
+    this.lock = new DatabaseSync(join(directory, 'endpoint-writer.sqlite'));
+    this.lock.exec('PRAGMA busy_timeout = 2000');
+  }
+
+  private path(merchantId: Hex) {
+    return join(this.directory, merchantId.toLowerCase() + '.json');
+  }
+
+  async load(merchantId: Hex): Promise<SignedMerchantEndpoint | null> {
+    try {
+      return JSON.parse(
+        readFileSync(this.path(merchantId), 'utf8'),
+      ) as SignedMerchantEndpoint;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+  }
+
+  async save(
+    merchantId: Hex,
+    record: SignedMerchantEndpoint,
+  ): Promise<
+    { status: 200; record: SignedMerchantEndpoint } | { status: 409 }
+  > {
+    const path = this.path(merchantId);
+    // Serialize revisions across writers, then publish by atomic rename.
+    this.lock.exec('BEGIN EXCLUSIVE');
+    try {
+      let current: SignedMerchantEndpoint | undefined;
+      try {
+        current = JSON.parse(
+          readFileSync(path, 'utf8'),
+        ) as SignedMerchantEndpoint;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      const revision = BigInt(record.document.revision);
+      const previous = BigInt(current?.document.revision ?? 0);
+      if (current && revision <= previous) {
+        const same =
+          revision === previous &&
+          merchantEndpointMessage(record.document) ===
+            merchantEndpointMessage(current.document);
+        return same ? { status: 200, record: current } : { status: 409 };
+      }
+      const temporary = path + '.pending';
+      writeFileSync(temporary, JSON.stringify(record) + '\n', {
+        mode: 0o600,
+        flush: true,
+      });
+      renameSync(temporary, path);
+      return { status: 200, record };
+    } finally {
+      this.lock.exec('ROLLBACK');
+    }
+  }
+
+  close() {
+    this.lock.close();
+  }
+}
 
 export function mountPooledEndpoints(
   app: Express,
   acceptance: PooledAcceptance,
-  directory: string,
+  storeOrDirectory: string | EndpointStore,
 ) {
-  const lock = new DatabaseSync(join(directory, 'endpoint-writer.sqlite'));
-  lock.exec('PRAGMA busy_timeout = 2000');
+  const owned =
+    typeof storeOrDirectory === 'string'
+      ? new FileEndpointStore(storeOrDirectory)
+      : null;
+  const store: EndpointStore =
+    typeof storeOrDirectory === 'string' ? owned! : storeOrDirectory;
   const route = '/merchants/:merchantId/endpoint';
   const scope = (id: string) =>
     /^0x[0-9a-f]{64}$/.test(id.toLowerCase())
@@ -57,47 +137,16 @@ export function mountPooledEndpoints(
       return;
     }
 
-    const path = join(directory, merchantId + '.json');
-    let saved: SignedMerchantEndpoint | null;
+    let result: Awaited<ReturnType<EndpointStore['save']>>;
     try {
-      // Serialize revisions across writers, then publish by atomic rename.
-      lock.exec('BEGIN EXCLUSIVE');
-      try {
-        let current: SignedMerchantEndpoint | undefined;
-        try {
-          current = JSON.parse(
-            readFileSync(path, 'utf8'),
-          ) as SignedMerchantEndpoint;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        }
-        const revision = BigInt(record.document.revision);
-        const previous = BigInt(current?.document.revision ?? 0);
-        if (current && revision <= previous) {
-          const same =
-            revision === previous &&
-            merchantEndpointMessage(record.document) ===
-              merchantEndpointMessage(current.document);
-          saved = same ? current : null;
-        } else {
-          const temporary = path + '.pending';
-          writeFileSync(temporary, JSON.stringify(record) + '\n', {
-            mode: 0o600,
-            flush: true,
-          });
-          renameSync(temporary, path);
-          saved = record;
-        }
-      } finally {
-        lock.exec('ROLLBACK');
-      }
+      result = await store.save(merchantId, record);
     } catch {
       res.status(503).json({ error: 'endpoint_write_unavailable' });
       return;
     }
-    if (saved) res.json(saved);
+    if (result.status === 200) res.json(result.record);
     else res.status(409).json({ error: 'endpoint_revision_conflict' });
   });
 
-  return () => lock.close();
+  return () => owned?.close();
 }
