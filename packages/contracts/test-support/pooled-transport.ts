@@ -39,6 +39,7 @@ export async function poolFixture(ctx: TestContext) {
     manifest.coordinator.system as Hex,
   );
   const client = await cc.viem.getPublicClient();
+  const coordinatorTestClient = await cc.viem.getTestClient();
   const accounts = await cc.viem.getWalletClients();
   const routes = await Promise.all(
     [base, uni].map(async (c, idx) => {
@@ -65,32 +66,68 @@ export async function poolFixture(ctx: TestContext) {
     return r;
   }
   const confirmed = (hash: Hex) => mined(client, hash);
-  function requests(r: TransactionReceipt) {
+  function requestEvents(r: TransactionReceipt) {
     return parseEventLogs({
       abi: system.abi,
       eventName: 'Request',
       logs: r.logs,
     }).map(({ address, args }) => {
       assert.equal(address.toLowerCase(), system.address.toLowerCase());
-      assert.equal(
-        args.requester.toLowerCase(),
-        coordinator.address.toLowerCase(),
-      );
-      const route = routes.find((v) => BigInt(v.chainId) === args.chainId)!;
-      assert.equal(
-        route.router.address.toLowerCase(),
-        args.recipient.toLowerCase(),
-      );
-      return {
-        route,
-        payload: args.payload,
-        gas: args.gasLimit,
-        method: decodeFunctionData({
-          abi: route.router.abi,
-          data: args.payload,
-        }).functionName,
-      };
+      return args;
     });
+  }
+  function requests(r: TransactionReceipt) {
+    return requestEvents(r)
+      .filter(({ chainId }) => chainId !== BigInt(manifest.coordinator.chainId))
+      .map((args) => {
+        assert.equal(
+          args.requester.toLowerCase(),
+          coordinator.address.toLowerCase(),
+        );
+        const route = routes.find((v) => BigInt(v.chainId) === args.chainId)!;
+        assert.equal(
+          route.router.address.toLowerCase(),
+          args.recipient.toLowerCase(),
+        );
+        return {
+          route,
+          payload: args.payload,
+          gas: args.gasLimit,
+          method: decodeFunctionData({
+            abi: route.router.abi,
+            data: args.payload,
+          }).functionName,
+        };
+      });
+  }
+  function continuations(r: TransactionReceipt) {
+    return requestEvents(r)
+      .filter(({ chainId }) => chainId === BigInt(manifest.coordinator.chainId))
+      .map((request) => {
+        assert.equal(
+          request.requester.toLowerCase(),
+          manifest.coordinator.automator?.toLowerCase(),
+        );
+        assert.equal(request.recipient, request.requester);
+        return request;
+      });
+  }
+  async function deliverContinuation(
+    request: ReturnType<typeof continuations>[number],
+  ) {
+    await coordinatorTestClient.impersonateAccount({
+      address: request.requester,
+    });
+    await coordinatorTestClient.setBalance({
+      address: request.requester,
+      value: 10n ** 18n,
+    });
+    return confirmed(
+      await system.write.deliver([request.recipient, request.payload], {
+        account: request.requester,
+        gas: request.gasLimit,
+      }),
+    );
   }
   async function deliver(q: ReturnType<typeof requests>[number]) {
     return mined(
@@ -101,7 +138,11 @@ export async function poolFixture(ctx: TestContext) {
       }),
     );
   }
-  async function observe(route: Route, r: TransactionReceipt, gas?: bigint) {
+  async function observeReceipts(
+    route: Route,
+    r: TransactionReceipt,
+    gas?: bigint,
+  ) {
     const result: TransactionReceipt[] = [];
     for (const log of r.logs) {
       const [a, b, c, d] = log.topics;
@@ -145,7 +186,10 @@ export async function poolFixture(ctx: TestContext) {
         ),
       );
     }
-    return result.flatMap(requests);
+    return result;
+  }
+  async function observe(route: Route, r: TransactionReceipt, gas?: bigint) {
+    return (await observeReceipts(route, r, gas)).flatMap(requests);
   }
   async function flow(hash: Hex) {
     const queue = requests(await confirmed(hash));
@@ -192,8 +236,11 @@ export async function poolFixture(ctx: TestContext) {
     cc,
     routes,
     requests,
+    continuations,
     deliver,
+    deliverContinuation,
     observe,
+    observeReceipts,
     mined,
     confirmed,
     flow,

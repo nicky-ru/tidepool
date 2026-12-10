@@ -23,6 +23,7 @@ import {
   parsePooledDeployment,
 } from '@reactive402/shared/pooled';
 import { createLocalRelay } from '../scripts/pooled-relay.js';
+import { drainQueuedSweep } from '../scripts/pooled-sweep-keeper.js';
 import { poolFixture } from '../test-support/pooled-transport.js';
 import {
   directionFor as tsDirectionFor,
@@ -337,9 +338,14 @@ void test('SweepAutomator security: non-system react reverts and forged logs are
   );
 });
 
-async function setupAutomatorEnv(ctx: TestContext) {
+async function setupAutomatorEnv(
+  ctx: TestContext,
+  sourceIndex = 0,
+  liquidity = 100_000_000n,
+) {
   const f = await poolFixture(ctx);
-  const [rawSource, rawDestination] = f.routes;
+  const rawSource = f.routes[sourceIndex];
+  const rawDestination = f.routes[1 - sourceIndex];
   assert(rawSource && rawDestination && f.manifest.coordinator.automator);
   const source = rawSource;
   const destination = rawDestination;
@@ -356,7 +362,7 @@ async function setupAutomatorEnv(ctx: TestContext) {
   await automator.write.fundReserve({ value: parseEther('0.05') });
   for (const [idx, route] of f.routes.entries()) {
     await route.router.write.fundReserve({ value: parseEther('0.05') });
-    await f.deposit(idx, 4, 100_000_000n);
+    await f.deposit(idx, 4, liquidity);
   }
   await f.epoch();
 
@@ -389,6 +395,7 @@ async function setupAutomatorEnv(ctx: TestContext) {
     route: typeof source,
     receipt: TransactionReceipt,
     selectors: Set<Hex>,
+    gas?: bigint,
   ) {
     const out: TransactionReceipt[] = [];
     for (const log of receipt.logs) {
@@ -402,36 +409,45 @@ async function setupAutomatorEnv(ctx: TestContext) {
       );
       out.push(
         await f.confirmed(
-          await f.system.write.relay([
-            target,
-            {
-              chainId: BigInt(route.chainId),
-              contractAddress: log.address,
-              topic0: BigInt(a),
-              topic1: BigInt(b ?? 0),
-              topic2: BigInt(c ?? 0),
-              topic3: BigInt(d ?? 0),
-              data: log.data,
-              blockNumber: log.blockNumber,
-              blockHash: BigInt(log.blockHash),
-              txHash: BigInt(log.transactionHash),
-              logIndex: BigInt(log.logIndex),
-              opCode: 1n,
-            },
-          ]),
+          await f.system.write.relay(
+            [
+              target,
+              {
+                chainId: BigInt(route.chainId),
+                contractAddress: log.address,
+                topic0: BigInt(a),
+                topic1: BigInt(b ?? 0),
+                topic2: BigInt(c ?? 0),
+                topic3: BigInt(d ?? 0),
+                data: log.data,
+                blockNumber: log.blockNumber,
+                blockHash: BigInt(log.blockHash),
+                txHash: BigInt(log.transactionHash),
+                logIndex: BigInt(log.logIndex),
+                opCode: 1n,
+              },
+            ],
+            gas === undefined ? {} : { gas },
+          ),
         ),
       );
     }
     return out;
   }
 
-  async function drainFrom(seedReceipts: TransactionReceipt[]) {
-    const queue = seedReceipts.flatMap((r) => f.requests(r));
+  async function drainFrom(seedReceipts: TransactionReceipt[], gas?: bigint) {
+    const queue = [...seedReceipts];
+    let deliveries = 0;
     for (let i = 0; i < queue.length; ++i) {
-      assert(i < 40, 'bounded automator callback convergence');
-      const q = queue[i]!;
-      const delivered = await f.deliver(q);
-      queue.push(...(await f.observe(q.route, delivered)));
+      for (const request of f.continuations(queue[i]!)) {
+        assert(deliveries++ < 40, 'bounded automator callback convergence');
+        queue.push(await f.deliverContinuation(request));
+      }
+      for (const request of f.requests(queue[i]!)) {
+        assert(deliveries++ < 40, 'bounded automator callback convergence');
+        const delivered = await f.deliver(request);
+        queue.push(...(await f.observeReceipts(request.route, delivered, gas)));
+      }
     }
   }
 
@@ -607,8 +623,8 @@ void test('SweepAutomator enrollment emits 1 callback and tight-gas setPolicy OO
   );
 });
 
-void test('SweepAutomator stale-pool [CB:3] handles all snapshot arrival permutations without drops or duplicate pool reconciles', async (ctx) => {
-  const env = await setupAutomatorEnv(ctx);
+void test('SweepAutomator caps snapshot work at 900k and opens through an authenticated Lasna callback', async (ctx) => {
+  const env = await setupAutomatorEnv(ctx, 1, 10_000_000n);
   const {
     f,
     source,
@@ -638,6 +654,9 @@ void test('SweepAutomator stale-pool [CB:3] handles all snapshot arrival permuta
     ['merchant', 'srcPool', 'dstPool'],
     ['merchant', 'dstPool', 'srcPool'],
     ['srcPool', 'merchant', 'dstPool'],
+    ['srcPool', 'dstPool', 'merchant'],
+    ['dstPool', 'merchant', 'srcPool'],
+    ['dstPool', 'srcPool', 'merchant'],
   ];
 
   for (const order of permutations) {
@@ -705,6 +724,7 @@ void test('SweepAutomator stale-pool [CB:3] handles all snapshot arrival permuta
         routeByKind[kind],
         deliveredByKind[kind],
         new Set([evidenceSig]),
+        900_000n,
       );
       if (idx < 2) {
         assert.equal(
@@ -712,6 +732,7 @@ void test('SweepAutomator stale-pool [CB:3] handles all snapshot arrival permuta
           0,
           `Intermediate snapshot ${kind} in ${order.join(',')} must fire 0 duplicate reconciles`,
         );
+        assert.equal(receipts.flatMap(f.continuations).length, 0);
         if (seen.has('merchant')) {
           assert(
             (await automator.read.queueHead()) <
@@ -724,26 +745,269 @@ void test('SweepAutomator stale-pool [CB:3] handles all snapshot arrival permuta
       }
     }
 
-    assert.equal(
-      await automator.read.queueHead(),
-      await automator.read.queueTail(),
-      `Queue must drain on final snapshot in ${order.join(',')}`,
+    assert(
+      (await automator.read.queueHead()) < (await automator.read.queueTail()),
+      'Work must stay queued to survive continuation delivery failure',
     );
+    assert.equal(
+      await f.coordinator.read.activeMatch([f.manifest.pool.poolId]),
+      zeroHash,
+    );
+    assert.equal(step3Receipts.flatMap(f.requests).length, 0);
+    const requests = step3Receipts.flatMap(f.continuations);
+    assert.equal(requests.length, 1);
+    const continuation = requests[0]!;
+    assert.equal(continuation.gasLimit, 1_700_000n);
+    const decoded = decodeFunctionData({
+      abi: automator.abi,
+      data: continuation.payload,
+    });
+    assert.equal(decoded.functionName, 'continueSweep');
+    const [, nonce] = decoded.args;
+    await assert.rejects(
+      automator.write.continueSweep([automator.address, nonce]),
+    );
+    await assert.rejects(
+      f.system.write.deliver([continuation.recipient, continuation.payload]),
+    );
+
+    await assert.rejects(
+      f.deliverContinuation({ ...continuation, gasLimit: 500_000n }),
+    );
+    assert(
+      (await automator.read.queueHead()) < (await automator.read.queueTail()),
+      'Failed continuation delivery must leave the work queued',
+    );
+    assert.equal(
+      await f.coordinator.read.activeMatch([f.manifest.pool.poolId]),
+      zeroHash,
+    );
+    const opened = await f.deliverContinuation(continuation);
     assert.notEqual(
       await f.coordinator.read.activeMatch([f.manifest.pool.poolId]),
       zeroHash,
     );
-    assert.equal(step3Receipts.flatMap((r) => f.requests(r)).length, 2);
-
-    await drainFrom(step3Receipts);
+    const prepares = f.requests(opened);
+    assert.deepEqual(
+      prepares.map((request) => request.route.chainId).sort(),
+      [source.chainId, destination.chainId].sort(),
+    );
+    assert(prepares.every((request) => request.method === 'prepareStanding'));
+    await drainFrom([opened], 900_000n);
     assert.equal(
       await f.coordinator.read.activeMatch([f.manifest.pool.poolId]),
       zeroHash,
     );
     assert(
-      (await destination.token.read.balanceOf([m.wallet.address])) > beforeDst,
+      (await destination.token.read.balanceOf([m.wallet.address])) ===
+        beforeDst + 99_700n,
+    );
+    assert.equal(await source.token.read.balanceOf([m.vault]), 0n);
+    const replay = await f.deliverContinuation(continuation);
+    assert.equal(f.requests(replay).length, 0);
+    assert.equal(f.continuations(replay).length, 0);
+  }
+});
+
+void test('SweepAutomator settles the existing Unichain vault balance without another deposit', async (ctx) => {
+  const {
+    f,
+    source,
+    destination,
+    automator,
+    mandates,
+    makeRule,
+    drainFrom,
+    createVaultAndRelay,
+    advanceTime,
+  } = await setupAutomatorEnv(ctx, 1, 10_000_000n);
+  const m = await createVaultAndRelay(7);
+  const rule = {
+    ...makeRule(m.vault, m.wallet.address),
+    accumulationThreshold: 200_000n,
+    operatingFloor: 100_000n,
+    grossLot: 200_000n,
+    minimumNet: 190_000n,
+    maximumFee: 10_000n,
+  };
+  const beforeDst = await destination.token.read.balanceOf([m.wallet.address]);
+  const policy = await f.confirmed(
+    await mandates.write.setPolicy([m.merchant.merchantId, 0n, [rule]], {
+      account: m.wallet,
+    }),
+  );
+  await drainFrom([policy], 900_000n);
+  await f.mined(
+    source.client,
+    await source.token.write.mint([m.vault, 850_000n]),
+  );
+  await advanceTime(125);
+  const sync = await f.confirmed(
+    await automator.write.syncMerchant([m.merchant.merchantId]),
+  );
+
+  await drainFrom([sync], 900_000n);
+
+  assert.equal(await automator.read.autoIntentNonce(), 3n);
+  assert.equal(await source.token.read.balanceOf([m.vault]), 250_000n);
+  assert.equal(
+    await destination.token.read.balanceOf([m.wallet.address]),
+    beforeDst + 3n * 199_400n,
+  );
+  assert.equal(
+    await f.coordinator.read.activeMatch([f.manifest.pool.poolId]),
+    zeroHash,
+  );
+});
+
+void test('Sweep keeper settles a new Unichain payment when the Lasna self-callback is not delivered', async (ctx) => {
+  const {
+    f,
+    source,
+    destination,
+    automator,
+    mandates,
+    makeRule,
+    drainFrom,
+    createVaultAndRelay,
+    relayTo,
+    transferSig,
+    advanceTime,
+  } = await setupAutomatorEnv(ctx, 1, 10_000_000n);
+  const merchant = await createVaultAndRelay(7);
+  const payer = source.accounts[6]!.account;
+  const wallet = f.accounts[8]!;
+  assert.notEqual(wallet.account.address, f.manifest.operator);
+  assert.notEqual(wallet.account.address, merchant.wallet.address);
+
+  const rule = {
+    ...makeRule(merchant.vault, merchant.wallet.address),
+    accumulationThreshold: 200_000n,
+    operatingFloor: 100_000n,
+    grossLot: 200_000n,
+    minimumNet: 190_000n,
+    maximumFee: 10_000n,
+  };
+  await f.mined(
+    source.client,
+    await source.token.write.mint([merchant.vault, 100_000n]),
+  );
+  const policy = await f.confirmed(
+    await mandates.write.setPolicy([merchant.merchant.merchantId, 0n, [rule]], {
+      account: merchant.wallet,
+    }),
+  );
+  await drainFrom([policy], 900_000n);
+  const runKeeper = () =>
+    drainQueuedSweep({
+      client: f.client,
+      wallet,
+      automator: automator.address,
+      coordinator: f.coordinator.address,
+      poolId: f.manifest.pool.poolId,
+      shareRegister: f.register.address,
+    });
+  assert.equal(await runKeeper(), undefined);
+  await advanceTime(125);
+
+  await f.mined(
+    source.client,
+    await source.token.write.mint([payer.address, 250_000n]),
+  );
+  const payment = await f.mined(
+    source.client,
+    await source.token.write.transfer([merchant.vault, 250_000n], {
+      account: payer,
+    }),
+  );
+  const observedPayment = await relayTo(
+    automator.address,
+    source,
+    payment,
+    new Set([transferSig]),
+    900_000n,
+  );
+  const snapshotRequests = observedPayment.flatMap(f.requests);
+  assert.equal(
+    snapshotRequests.length,
+    3,
+    'Refresh merchant and both stale pools',
+  );
+  const observedSnapshot: TransactionReceipt[] = [];
+  for (const snapshot of snapshotRequests) {
+    assert.equal(snapshot.method, 'snapshot');
+    observedSnapshot.push(
+      ...(await f.observeReceipts(
+        snapshot.route,
+        await f.deliver(snapshot),
+        900_000n,
+      )),
     );
   }
+  const undelivered = observedSnapshot.flatMap(f.continuations);
+  assert.equal(undelivered.length, 1);
+  assert.equal(
+    await f.coordinator.read.activeMatch([f.manifest.pool.poolId]),
+    zeroHash,
+  );
+
+  const opened = await runKeeper();
+  assert(
+    opened,
+    'Queued work should submit a permissionless Lasna transaction',
+  );
+  assert(isAddressEqual(opened.from, wallet.account.address));
+  const [event] = parseEventLogs({
+    abi: automator.abi,
+    eventName: 'AutoSweepOpened',
+    logs: opened.logs,
+  });
+  assert(event);
+  const { matchId, grossDebit, netCredit } = event.args;
+  assert.equal(grossDebit, 200_000n);
+  assert.equal(netCredit, 199_400n);
+  assert.equal(
+    await runKeeper(),
+    undefined,
+    'Do not interfere with an active match',
+  );
+
+  const requests = f.requests(opened);
+  const settlement: TransactionReceipt[] = [];
+  for (let i = 0; i < requests.length; i++) {
+    assert(i < 16, 'bounded cross-chain settlement');
+    const request = requests[i]!;
+    const receipts = await f.observeReceipts(
+      request.route,
+      await f.deliver(request),
+      900_000n,
+    );
+    settlement.push(...receipts);
+    requests.push(...receipts.flatMap(f.requests));
+  }
+  const finalized = parseEventLogs({
+    abi: f.coordinator.abi,
+    eventName: 'MatchFinalized',
+    logs: settlement.flatMap((receipt) => receipt.logs),
+  });
+  assert.equal(finalized.length, 1);
+  assert.equal(finalized[0]!.args.matchId, matchId);
+  assert.deepEqual(await f.coordinator.read.matchStatus([matchId]), [
+    1,
+    5,
+    5,
+    true,
+    true,
+  ]);
+  assert.equal(await source.token.read.balanceOf([merchant.vault]), 150_000n);
+  assert.equal(
+    await destination.token.read.balanceOf([merchant.wallet.address]),
+    199_400n,
+  );
+  assert.equal(await runKeeper(), undefined);
+  const late = await f.deliverContinuation(undelivered[0]!);
+  assert.equal(f.requests(late).length, 0);
+  assert.equal(await automator.read.autoIntentNonce(), 1n);
 });
 
 void test('SweepAutomator deduplicates rapid in-flight payments and bypasses cooldown for threshold crossing after completed snapshot', async (ctx) => {
@@ -911,7 +1175,13 @@ void test('SweepAutomator preserves mid-match incoming payment after decide(COMM
   const snapReqs = mint1Relay.flatMap((r) => f.requests(r));
   assert.equal(snapReqs.length, 1);
   const snapDelivered = await f.deliver(snapReqs[0]!);
-  const openReqs = await f.observe(snapReqs[0]!.route, snapDelivered);
+  const continuationReceipts = await f.observeReceipts(
+    snapReqs[0]!.route,
+    snapDelivered,
+  );
+  const continuations = continuationReceipts.flatMap(f.continuations);
+  assert.equal(continuations.length, 1);
+  const openReqs = f.requests(await f.deliverContinuation(continuations[0]!));
   assert.equal(openReqs.length, 2); // prepareStanding on source & destination
   assert.equal(await automator.read.autoIntentNonce(), 1n);
 
@@ -958,15 +1228,13 @@ void test('SweepAutomator preserves mid-match incoming payment after decide(COMM
   // dstObserved contains allocateSource callback
   for (const q of dstObserved) {
     const d = await f.deliver(q);
-    const nextReqs = await f.observe(q.route, d);
-    assert(
-      nextReqs.length >= 1,
-      'MatchFinalized must trigger reconcile for preserved pendingIncoming',
+    const nextReceipts = await f.observeReceipts(q.route, d);
+    assert.equal(
+      nextReceipts.flatMap(f.continuations).length,
+      1,
+      'MatchFinalized must resume processing of preserved pendingIncoming',
     );
-    for (let i = 0; i < nextReqs.length; ++i) {
-      const nq = nextReqs[i]!;
-      nextReqs.push(...(await f.observe(nq.route, await f.deliver(nq))));
-    }
+    await drainFrom(nextReceipts);
   }
 
   assert.equal(await automator.read.autoIntentNonce(), 2n);

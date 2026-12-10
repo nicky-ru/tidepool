@@ -6,7 +6,7 @@
   "coordinator": {
     "chainId": 5318007,
     "address": "0xb86c4579ED55d69008d5Fda30DA3dec1442eA470",
-    "automator": "0xaA61f3508aa04F1dDFfefdCC5EB57CBa2F8cbE26",
+    "automator": "0xdA4628E6aEC62b666C3b8D4a016Ea733B3aA93F4",
     "startBlock": "10311778",
     "mandates": "0x6ecB7EEa969E7F63aA5Bc8e838F8a13155a7cA89",
     "system": "0x8888888888888888888888888888888888888888"
