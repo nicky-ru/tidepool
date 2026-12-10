@@ -23,6 +23,7 @@ import {
   parsePooledDeployment,
 } from '@reactive402/shared/pooled';
 import { createLocalRelay } from '../scripts/pooled-relay.js';
+import { drainQueuedSweep } from '../scripts/pooled-sweep-keeper.js';
 import { poolFixture } from '../test-support/pooled-transport.js';
 import {
   directionFor as tsDirectionFor,
@@ -857,6 +858,156 @@ void test('SweepAutomator settles the existing Unichain vault balance without an
     await f.coordinator.read.activeMatch([f.manifest.pool.poolId]),
     zeroHash,
   );
+});
+
+void test('Sweep keeper settles a new Unichain payment when the Lasna self-callback is not delivered', async (ctx) => {
+  const {
+    f,
+    source,
+    destination,
+    automator,
+    mandates,
+    makeRule,
+    drainFrom,
+    createVaultAndRelay,
+    relayTo,
+    transferSig,
+    advanceTime,
+  } = await setupAutomatorEnv(ctx, 1, 10_000_000n);
+  const merchant = await createVaultAndRelay(7);
+  const payer = source.accounts[6]!.account;
+  const wallet = f.accounts[8]!;
+  assert.notEqual(wallet.account.address, f.manifest.operator);
+  assert.notEqual(wallet.account.address, merchant.wallet.address);
+
+  const rule = {
+    ...makeRule(merchant.vault, merchant.wallet.address),
+    accumulationThreshold: 200_000n,
+    operatingFloor: 100_000n,
+    grossLot: 200_000n,
+    minimumNet: 190_000n,
+    maximumFee: 10_000n,
+  };
+  await f.mined(
+    source.client,
+    await source.token.write.mint([merchant.vault, 100_000n]),
+  );
+  const policy = await f.confirmed(
+    await mandates.write.setPolicy([merchant.merchant.merchantId, 0n, [rule]], {
+      account: merchant.wallet,
+    }),
+  );
+  await drainFrom([policy], 900_000n);
+  const runKeeper = () =>
+    drainQueuedSweep({
+      client: f.client,
+      wallet,
+      automator: automator.address,
+      coordinator: f.coordinator.address,
+      poolId: f.manifest.pool.poolId,
+      shareRegister: f.register.address,
+    });
+  assert.equal(await runKeeper(), undefined);
+  await advanceTime(125);
+
+  await f.mined(
+    source.client,
+    await source.token.write.mint([payer.address, 250_000n]),
+  );
+  const payment = await f.mined(
+    source.client,
+    await source.token.write.transfer([merchant.vault, 250_000n], {
+      account: payer,
+    }),
+  );
+  const observedPayment = await relayTo(
+    automator.address,
+    source,
+    payment,
+    new Set([transferSig]),
+    900_000n,
+  );
+  const snapshotRequests = observedPayment.flatMap(f.requests);
+  assert.equal(
+    snapshotRequests.length,
+    3,
+    'Refresh merchant and both stale pools',
+  );
+  const observedSnapshot: TransactionReceipt[] = [];
+  for (const snapshot of snapshotRequests) {
+    assert.equal(snapshot.method, 'snapshot');
+    observedSnapshot.push(
+      ...(await f.observeReceipts(
+        snapshot.route,
+        await f.deliver(snapshot),
+        900_000n,
+      )),
+    );
+  }
+  const undelivered = observedSnapshot.flatMap(f.continuations);
+  assert.equal(undelivered.length, 1);
+  assert.equal(
+    await f.coordinator.read.activeMatch([f.manifest.pool.poolId]),
+    zeroHash,
+  );
+
+  const opened = await runKeeper();
+  assert(
+    opened,
+    'Queued work should submit a permissionless Lasna transaction',
+  );
+  assert(isAddressEqual(opened.from, wallet.account.address));
+  const [event] = parseEventLogs({
+    abi: automator.abi,
+    eventName: 'AutoSweepOpened',
+    logs: opened.logs,
+  });
+  assert(event);
+  const { matchId, grossDebit, netCredit } = event.args;
+  assert.equal(grossDebit, 200_000n);
+  assert.equal(netCredit, 199_400n);
+  assert.equal(
+    await runKeeper(),
+    undefined,
+    'Do not interfere with an active match',
+  );
+
+  const requests = f.requests(opened);
+  const settlement: TransactionReceipt[] = [];
+  for (let i = 0; i < requests.length; i++) {
+    assert(i < 16, 'bounded cross-chain settlement');
+    const request = requests[i]!;
+    const receipts = await f.observeReceipts(
+      request.route,
+      await f.deliver(request),
+      900_000n,
+    );
+    settlement.push(...receipts);
+    requests.push(...receipts.flatMap(f.requests));
+  }
+  const finalized = parseEventLogs({
+    abi: f.coordinator.abi,
+    eventName: 'MatchFinalized',
+    logs: settlement.flatMap((receipt) => receipt.logs),
+  });
+  assert.equal(finalized.length, 1);
+  assert.equal(finalized[0]!.args.matchId, matchId);
+  assert.deepEqual(await f.coordinator.read.matchStatus([matchId]), [
+    1,
+    5,
+    5,
+    true,
+    true,
+  ]);
+  assert.equal(await source.token.read.balanceOf([merchant.vault]), 150_000n);
+  assert.equal(
+    await destination.token.read.balanceOf([merchant.wallet.address]),
+    199_400n,
+  );
+  assert.equal(await runKeeper(), undefined);
+  const late = await f.deliverContinuation(undelivered[0]!);
+  assert.equal(f.requests(late).length, 0);
+  assert.equal(await automator.read.autoIntentNonce(), 1n);
 });
 
 void test('SweepAutomator deduplicates rapid in-flight payments and bypasses cooldown for threshold crossing after completed snapshot', async (ctx) => {
