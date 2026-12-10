@@ -11,6 +11,7 @@ import {
   isAddressEqual,
   parseEther,
   toEventSelector,
+  toFunctionSelector,
   zeroHash,
   type Address,
   type Hex,
@@ -26,6 +27,9 @@ const merchantVaultCreated = getAbiItem({
   abi: pooledAbis.PooledRouter,
   name: 'MerchantVaultCreated',
 });
+const continuationSelector = toFunctionSelector(
+  'continueSweep(address,uint256)',
+);
 const transfer = getAbiItem({ abi: abis.AuthorizationToken, name: 'Transfer' });
 
 type Result = { status: 'delivered' | 'blocked'; hash?: Hex; reason?: string };
@@ -93,6 +97,51 @@ export async function createLocalRelay(
     (payload: Hex, gas: bigint) => Promise<Result>
   >();
   const cleanup: (() => Promise<void>)[] = [];
+  // Both local proxies expose deliver(target, payload) and inject the caller
+  // as the callback identity. Each allowed path is fixed by the manifest.
+  async function registerDelivery(
+    chainId: number,
+    requester: Address,
+    recipient: Address,
+    proxyAddress: Address,
+  ) {
+    const c = connection(chainId);
+    const client = await c.viem.getPublicClient();
+    const proxy = await c.viem.getContractAt('RouterTestProxy', proxyAddress);
+    const tc = await c.viem.getTestClient({ mode: 'hardhat' });
+    const wallet = (await c.viem.getWalletClients())[7]!;
+    if ((await client.getBalance({ address: requester })) === 0n) {
+      const hash = await wallet.sendTransaction({
+        to: requester,
+        value: parseEther('1'),
+      });
+      assert.equal(
+        (await client.waitForTransactionReceipt({ hash })).status,
+        'success',
+      );
+    }
+    await tc.impersonateAccount({ address: requester });
+    cleanup.push(() => tc.stopImpersonatingAccount({ address: requester }));
+    deliverers.set(chainId, async (payload, gas) => {
+      const args = [recipient, payload] as const;
+      try {
+        await proxy.simulate.deliver(args, { account: requester, gas });
+      } catch (error) {
+        const reverted =
+          error instanceof BaseError &&
+          error.walk((c) => c instanceof ContractFunctionRevertedError);
+        if (reverted instanceof ContractFunctionRevertedError)
+          return { status: 'blocked', reason: reverted.shortMessage };
+        throw error;
+      }
+      const hash = await proxy.write.deliver(args, { account: requester, gas });
+      const receipt = await client.waitForTransactionReceipt({ hash });
+      return {
+        status: receipt.status === 'success' ? 'delivered' : 'blocked',
+        hash,
+      };
+    });
+  }
   const db = new DatabaseSync(dbFile);
   try {
     db.exec(`PRAGMA journal_mode=WAL;
@@ -104,6 +153,15 @@ export async function createLocalRelay(
     if (existing) assert.equal(existing.deployment, manifest.deploymentId);
     else
       db.prepare('INSERT INTO release VALUES (?)').run(manifest.deploymentId);
+
+    if (automator) {
+      await registerDelivery(
+        coord.chainId,
+        automator.address,
+        automator.address,
+        system.address,
+      );
+    }
 
     for (const route of manifest.routes) {
       const c = connection(route.chainId);
@@ -125,52 +183,16 @@ export async function createLocalRelay(
           route.callbackProxy,
         ),
       );
-      const proxy = await c.viem.getContractAt(
-        'RouterTestProxy',
-        route.callbackProxy,
-      );
-      const tc = await c.viem.getTestClient({ mode: 'hardhat' });
       assert.equal(
         (await client.getCode({ address: coord.address })) ?? '0x',
         '0x',
       );
-      const wallet = (await c.viem.getWalletClients())[7]!;
-      if ((await client.getBalance({ address: coord.address })) === 0n) {
-        const hash = await wallet.sendTransaction({
-          to: coord.address,
-          value: parseEther('1'),
-        });
-        assert.equal(
-          (await client.waitForTransactionReceipt({ hash })).status,
-          'success',
-        );
-      }
-      await tc.impersonateAccount({ address: coord.address });
-      cleanup.push(() =>
-        tc.stopImpersonatingAccount({ address: coord.address }),
+      await registerDelivery(
+        route.chainId,
+        coord.address,
+        route.router,
+        route.callbackProxy,
       );
-      deliverers.set(route.chainId, async (payload, gas) => {
-        const args = [route.router, payload] as const;
-        try {
-          await proxy.simulate.deliver(args, { account: coord.address, gas });
-        } catch (error) {
-          const reverted =
-            error instanceof BaseError &&
-            error.walk((c) => c instanceof ContractFunctionRevertedError);
-          if (reverted instanceof ContractFunctionRevertedError)
-            return { status: 'blocked', reason: reverted.shortMessage };
-          throw error;
-        }
-        const hash = await proxy.write.deliver(args, {
-          account: coord.address,
-          gas,
-        });
-        const receipt = await client.waitForTransactionReceipt({ hash });
-        return {
-          status: receipt.status === 'success' ? 'delivered' : 'blocked',
-          hash,
-        };
-      });
       const vaults = new Set(
         [
           route.poolVault,
@@ -290,6 +312,15 @@ export async function createLocalRelay(
           topics: log.topics,
           data: log.data,
         });
+        if (automator && isAddressEqual(args.requester, automator.address)) {
+          assert(
+            args.chainId === BigInt(coord.chainId) &&
+              isAddressEqual(args.recipient, automator.address) &&
+              args.payload.startsWith(continuationSelector),
+            'Unexpected automator callback',
+          );
+          return deliverers.get(coord.chainId)!(args.payload, args.gasLimit);
+        }
         if (!isAddressEqual(args.requester, coord.address)) return;
         const route = manifest.routes.find(
           (r) => BigInt(r.chainId) === args.chainId,

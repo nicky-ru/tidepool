@@ -94,6 +94,16 @@ export async function deployPooledLocal({
     });
     await local.setCode({ address: system, bytecode: code });
   }
+  const localSystem = await coordinatorChain.viem.getContractAt(
+    'CoordinatorSystem',
+    system,
+  );
+  await confirm(
+    coordinatorChain,
+    coordinatorId,
+    'use-system-request-events',
+    await localSystem.write.setEventOnly([true]),
+  );
   const deployedCoordinator = await coordinatorChain.viem.deployContract(
     'PooledCoordinator',
     [deploymentId, operator],

@@ -3,6 +3,7 @@ pragma solidity 0.8.29;
 
 import {IOmniFunding} from '../Router.sol';
 import {AbstractReactive} from '../../vendor/reactive-lib-omni/src/base/AbstractReactive.sol';
+import {ISystemContract} from '../../vendor/reactive-lib-omni/src/interfaces/ISystemContract.sol';
 import {PooledCoordinator} from './PooledCoordinator.sol';
 import {TreasuryMandates} from './TreasuryMandates.sol';
 import {
@@ -25,6 +26,8 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
   );
   uint256 private constant RECONCILE_COOLDOWN = 3 seconds;
   uint256 private constant INFLIGHT_RECONCILE_TIMEOUT = 30 seconds;
+
+  uint64 private constant CONTINUATION_GAS = 1_700_000;
 
   enum Direction {
     SCARCE,
@@ -94,6 +97,9 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
   mapping(uint256 => mapping(address => uint256))
     private vaultReconcileRequestedAt;
   mapping(uint256 => mapping(address => uint256)) private latestIncomingBlock;
+
+  uint256 private continuationNonce;
+  uint256 private continuationRequestedAt;
 
   event RouteSubscribed(uint256 indexed chainId, address router);
   event RouteUnsubscribed(uint256 indexed chainId, address router);
@@ -307,7 +313,21 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
   }
 
   function drainQueue() external {
+    continuationRequestedAt = 0;
+    _runQueue();
+  }
+
+  function continueSweep(address requester, uint256 nonce) external onlySystem {
+    if (requester != address(this)) revert Unauthorized();
+    if (nonce != continuationNonce || continuationRequestedAt == 0) return;
+    continuationRequestedAt = 0;
+    _runQueue();
+  }
+
+  function _runQueue() private {
+    uint256 priorHead = queueHead;
     _drainQueue();
+    if (queueHead > priorHead) _scheduleContinuation();
   }
 
   function subscribeVaultInternal(
@@ -447,29 +467,17 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
         continue;
       }
       if (!tr.subscribed) continue;
-      if (_tryOpenSweep(chainId, vault)) continue;
-      (bool validRule, , TreasuryMandates.SourceRule memory rule) = _validRule(
-        tr.merchantId,
-        chainId,
-        vault
-      );
+      (bool validRule, , ) = _validRule(tr.merchantId, chainId, vault);
       if (!validRule) continue;
       (bool srcReady, uint256 srcCash, uint256 srcFree, , , ) = coordinator
         .observation(chainId, vault);
-      if (_shouldDeferSweep(chainId, vault, tr, srcReady, srcCash, srcFree)) {
+      if (_shouldQueueSweep(chainId, vault, tr, srcReady, srcCash, srcFree)) {
         _enqueue(chainId, vault);
-        if (!_poolsReady()) _reconcileStalePools();
         continue;
       }
-      if (
-        allowReconcile ||
-        !srcReady ||
-        (tr.pendingIncoming > 0 &&
-          srcCash + tr.pendingIncoming >= rule.accumulationThreshold)
-      ) {
-        _maybeReconcileOrQueue(chainId, vault, tr);
-      }
+      if (allowReconcile) _maybeReconcileOrQueue(chainId, vault, tr);
     }
+    _scheduleContinuation();
   }
 
   function onCoordinatorUpdate(
@@ -487,7 +495,7 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
         poolDirection[chainId] = directionFor(free, poolDirection[chainId]);
         poolObservedAt[chainId] = block.timestamp;
       }
-      _drainQueue();
+      _scheduleContinuation();
       return;
     }
     VaultTracker storage tr = trackers[chainId][vault];
@@ -506,21 +514,11 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
           tr.pendingIncoming = 0;
         }
       }
-      if (_tryOpenSweep(chainId, vault)) return;
-      if (_shouldDeferSweep(chainId, vault, tr, srcReady, srcCash, srcFree)) {
+      if (_shouldQueueSweep(chainId, vault, tr, srcReady, srcCash, srcFree)) {
         _enqueue(chainId, vault);
-        if (!_poolsReady()) _reconcileStalePools();
-      } else if (
-        tr.pendingIncoming > 0 &&
-        _meetsIncomingThreshold(chainId, vault, tr, srcCash)
-      ) {
-        _reconcileVault(chainId, vault, tr);
-        _reconcileStalePools();
       }
-      _drainQueue();
-      return;
     }
-    _drainQueue();
+    _scheduleContinuation();
   }
 
   function _tryEnrollAndSubscribe(
@@ -831,20 +829,17 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
     t.authorizationDigest = PoolProtocol.standingDigest(t);
 
     IntentLimits memory limits;
-    try coordinator.openIntent(t, limits, '') returns (bytes32 matchId) {
-      emit AutoSweepOpened(
-        matchId,
-        merchantId,
-        sourceChainId,
-        sourceVault,
-        rule.grossLot,
-        q.netCredit,
-        q.totalBps
-      );
-      return true;
-    } catch {
-      return false;
-    }
+    bytes32 matchId = coordinator.openIntent(t, limits, '');
+    emit AutoSweepOpened(
+      matchId,
+      merchantId,
+      sourceChainId,
+      sourceVault,
+      rule.grossLot,
+      q.netCredit,
+      q.totalBps
+    );
+    return true;
   }
 
   function _enqueue(uint256 chainId, address vault) private {
@@ -852,6 +847,39 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
     if (inQueue[key]) return;
     inQueue[key] = true;
     queue[queueTail++] = QueuedVault(chainId, vault);
+  }
+
+  function _scheduleContinuation() private {
+    if (
+      queueHead == queueTail ||
+      coordinator.activeMatch(poolId) != 0 ||
+      shareRegister.gated() ||
+      coordinator.paused(poolId)
+    ) return;
+    if (!_poolsReady()) {
+      _reconcileStalePools();
+      return;
+    }
+    if (
+      continuationRequestedAt != 0 &&
+      block.timestamp < continuationRequestedAt + INFLIGHT_RECONCILE_TIMEOUT
+    ) return;
+
+    // Match storage and prepare requests do not fit in a reactive transaction.
+    uint256 nonce = ++continuationNonce;
+    continuationRequestedAt = block.timestamp;
+    try
+      SYSTEM.requestCallbackV_1_0(
+        ISystemContract.CallbackConfiguration_V_1_0(
+          block.chainid,
+          address(this),
+          CONTINUATION_GAS,
+          abi.encodeCall(this.continueSweep, (address(0), nonce))
+        )
+      )
+    {} catch {
+      continuationRequestedAt = 0;
+    }
   }
 
   function _drainQueue() private {
@@ -901,7 +929,7 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
     }
   }
 
-  function _shouldDeferSweep(
+  function _shouldQueueSweep(
     uint256 chainId,
     address vault,
     VaultTracker storage tr,
@@ -916,35 +944,12 @@ contract SweepAutomator is AbstractReactive, ISweepAutomator {
       vault
     );
     if (!validRule) return false;
-    bool balanceEligible =
-      !srcReady ||
-        (srcCash >= rule.accumulationThreshold &&
-          srcFree >= rule.grossLot + rule.operatingFloor) ||
-        (tr.pendingIncoming > 0 &&
-          srcCash + tr.pendingIncoming >= rule.accumulationThreshold);
-    if (!balanceEligible) return false;
     return
-      coordinator.activeMatch(poolId) != 0 ||
-      coordinator.sourceLock(chainId, vault) != 0 ||
-      shareRegister.gated() ||
-      coordinator.paused(poolId) ||
-      !_poolsReady();
-  }
-
-  function _meetsIncomingThreshold(
-    uint256 chainId,
-    address vault,
-    VaultTracker storage tr,
-    uint256 srcCash
-  ) private view returns (bool) {
-    if (!tr.subscribed || tr.merchantId == 0) return false;
-    (bool validRule, , TreasuryMandates.SourceRule memory rule) = _validRule(
-      tr.merchantId,
-      chainId,
-      vault
-    );
-    if (!validRule) return false;
-    return srcCash + tr.pendingIncoming >= rule.accumulationThreshold;
+      !srcReady ||
+      (srcCash >= rule.accumulationThreshold &&
+        srcFree >= rule.grossLot + rule.operatingFloor) ||
+      (tr.pendingIncoming > 0 &&
+        srcCash + tr.pendingIncoming >= rule.accumulationThreshold);
   }
 
   function _validRule(

@@ -13,6 +13,7 @@ contract CoordinatorSystem {
   uint256 public lastCallbackSequence;
   address public lastRequester;
   ISystemContract.CallbackConfiguration_V_1_0 private last;
+  bool private eventOnly;
   event Request(
     address indexed requester,
     uint256 chainId,
@@ -83,8 +84,10 @@ contract CoordinatorSystem {
   ) external {
     ++callbacks;
     lastCallbackSequence = ++sequence;
-    last = config;
-    lastRequester = msg.sender;
+    if (!eventOnly) {
+      last = config;
+      lastRequester = msg.sender;
+    }
     emit Request(
       msg.sender,
       config.chainId,
@@ -92,6 +95,11 @@ contract CoordinatorSystem {
       config.gasLimit,
       config.payload
     );
+  }
+  // The pooled relay consumes Request logs. Copying the full payload to
+  // storage adds a mock-only gas charge to the measured caller.
+  function setEventOnly(bool enabled) external {
+    eventOnly = enabled;
   }
   function lastRequest()
     external
@@ -105,6 +113,25 @@ contract CoordinatorSystem {
     IReactive.LogRecord calldata record
   ) external {
     IReactive(payable(reactive)).react(record);
+  }
+  /// @notice Model a Lasna self-callback, including the proxy's sender injection.
+  function deliver(
+    address target,
+    bytes calldata payload
+  ) external returns (bytes memory) {
+    require(payload.length >= 36, 'missing identity argument');
+    bytes memory rewritten = bytes.concat(
+      payload[:4],
+      abi.encode(msg.sender),
+      payload[36:]
+    );
+    (bool success, bytes memory result) = target.call(rewritten);
+    if (!success) {
+      assembly ('memory-safe') {
+        revert(add(result, 32), mload(result))
+      }
+    }
+    return result;
   }
   mapping(address => uint256) private reserveBalances;
   function depositTo(address account) external payable {
