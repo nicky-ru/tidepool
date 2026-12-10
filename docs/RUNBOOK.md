@@ -121,6 +121,37 @@ cast send <SHARE_REGISTER_ADDRESS> "priceEpoch()" \
 
 ## 5. `pooled-testnet-004` deploy & post-deploy checklist
 
+### Replace the 004 SweepAutomator
+
+The separate Lasna callback changes only `SweepAutomator`. The existing 004 coordinator continues to issue the authenticated Base and Unichain router callbacks. The 004 setup command assumes an empty automator slot, so the operator must perform this cutover separately.
+
+1. Read the 004 manifest and check that `activeMatch(poolId)` is zero. If a match is active, finish or recover it under its existing decision before switching. Coordinate the cutover with merchant onboarding and inventory all currently subscribed and bound vaults. Record the old automator's pricing, destination floors, and active router and vault subscriptions.
+2. On Lasna, deploy `SweepAutomator(existingCoordinator, existingPoolId)` using the 004 manifest's coordinator and pool ID. Fund the new contract's system reserve through `fundReserve()` and verify `fundingStatus()` shows a positive reserve and zero debt. Check the existing coordinator's reserve separately. Apply the old pricing and destination floors. At the December 10 incident check, pricing matched the constructor defaults and both floors were 1,000,000 atomic USDC.
+3. As the 004 operator, call `registerRouteSubscription(84532)` and `registerRouteSubscription(1301)` on the new automator. Call `registerSeededMerchant(merchantId, owner, chainId, vault)` for each existing coordinator-bound vault that should remain subscribed. The new automator starts with an empty queue and discovery state. Review any merchant that created a vault before the cutover but never enrolled. Restore its coordinator binding through the authorized enrollment path before seeding its subscription.
+4. Call the existing coordinator's operator-only `setAutomator(newAddress)` and confirm the value on-chain. As operator, call `reconcile(chainId, poolVault)` for both pools and wait for the new automator to record both observations. Run `syncMerchant(merchantId)` on the new automator for each active merchant to reconcile existing balances and rebuild eligible work. Verify Hermit's bound vault and subscribed tracker before testing the existing balance. Retire the old automator's route and merchant filters only after verifying the replacement filters.
+5. Update `coordinator.automator` in the exported 004 manifest and publish the updated manifest to Tidepool's API/UI and other consumers that pin the address, including Hermit's integration metadata. Keep the coordinator, pool and deployment IDs, and all payment-chain addresses from 004.
+6. On testnet, follow the snapshot receipt to the Lasna continuation request and delivery. Check that the continuation opens one match, then verify both prepares, COMMIT, the exact Unichain debit and Base payout, source fee allocation, and `MatchFinalized`. If a continuation fails delivery after the work was queued, inspect its trace and use `drainQueue()` with sufficient Lasna transaction gas after resolving the issue. A later eligible update can also request a new continuation after the in-flight timeout.
+
+For a manual drain, the operator can request both pool snapshots and then the merchant snapshot with `reconcile(chainId, vault)` on the coordinator. Wait for the replacement to record both new pool timestamps and for the merchant's `observation(chainId, vault)` to return `ready=true`. Call `drainQueue()` promptly with a 2,000,000 transaction gas limit. Both pool timestamps must be within the configured freshness window, which defaults to 120 seconds. The merchant observation separately expires 120 seconds after its snapshot request. If a drain only requests snapshots, its successful receipt does not establish that a match opened. Check the receipt for `AutoSweepOpened` before waiting for a payout.
+
+### Run the 004 sweep keeper while self-callback delivery is unavailable
+
+The deployed automator already exposes permissionless queue draining. The keeper watches that queue and submits a normal Lasna transaction when the pool can progress. Reactive Network still handles incoming events, both chains' prepare and commit callbacks, and finalization. The keeper needs a long-running process and a dedicated Lasna wallet. No contract redeploy, operator key, merchant key, or payment-chain funding is needed.
+
+1. From the repo root, check the live target without loading a signer. This command is read-only.
+
+   ```sh
+   pnpm exec tsx packages/contracts/scripts/run-pooled-sweep-keeper.ts
+   ```
+
+2. Fund a dedicated wallet with about 0.5 lREACT as an initial test budget. Provide `SWEEP_KEEPER_PRIVATE_KEY` through your process host's secret store. Run one supervised process for that signer and let it restart on process failure. Use `REACTIVE_RPC` to override the default Lasna RPC if needed.
+
+   ```sh
+   pnpm exec tsx packages/contracts/scripts/run-pooled-sweep-keeper.ts --broadcast
+   ```
+
+3. Check for an `AutoSweepOpened` match ID in the keeper output and verify both payments and `MatchFinalized` on-chain. The keeper starts with existing queued work, so let it process eligible lots before funding a fresh test payment. Stop the keeper once automatic Lasna self-callback delivery is independently verified if you want to return to all-on-chain execution.
+
 ### Contract deployment
 
 Deploy the v0.3 contract suite (including `SweepAutomator` on Reactive Lasna) with `REACTIVE_RPC`, `BASE_SEPOLIA_RPC`, `UNICHAIN_RPC`, `OPERATOR`, and Hardhat keystore `TESTNET_OPERATOR_PRIVATE_KEY`:
