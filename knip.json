@@ -18,6 +18,7 @@
         "test/**/*.ts",
         "scripts/deploy-pooled-local.ts",
         "scripts/relay-pooled-local.ts",
+        "scripts/run-pooled-sweep-keeper.ts",
         "scripts/setup-pooled-services.ts"
       ],
       "project": [
