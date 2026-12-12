@@ -2,8 +2,8 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { pooledTestnetDeployment } from '@reactive402/shared/pooled';
-import { afterEach, describe, expect, it } from 'vitest';
-import LandingPage from './LandingPage.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import LandingPage, { OnboardingStatus } from './LandingPage.js';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -11,9 +11,36 @@ import LandingPage from './LandingPage.js';
 
 afterEach(() => {
   document.body.innerHTML = '';
+  vi.unstubAllGlobals();
 });
 
 describe('LandingPage', () => {
+  it.each([
+    [
+      { onboarding: { enabled: false, acceptedChains: [] } },
+      'currently unavailable',
+    ],
+    [
+      { onboarding: { enabled: true, acceptedChains: [84532] } },
+      'Base Sepolia',
+    ],
+    [{ invalid: true }, 'could not be loaded'],
+  ])('reports manifest availability', async (body, expected) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({ ok: true, json: async () => body }),
+    );
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<OnboardingStatus />);
+    });
+    expect(container.textContent).toContain(expected);
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
   it('renders live pooledTestnetDeployment release, addresses, and discovery links', async () => {
     const container = document.createElement('div');
     const root = createRoot(container);

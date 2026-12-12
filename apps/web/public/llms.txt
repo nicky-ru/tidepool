@@ -2,7 +2,11 @@
 
 > Non-custodial cross-chain x402 USDC payment acceptance and pooled treasury Sweep rebalancing coordinated by Reactive Network on Lasna (`5318007`) across Base Sepolia (`84532`) and Unichain Sepolia (`1301`). Testnet model assumes canonical origin receipts and eventual funded callback delivery (no cross-chain atomicity, guaranteed finality, guaranteed delivery, or 1-second settlement claims).
 
-Autonomous agents onboard in one x402-paid HTTP flow (`$0.10 USDC` / `100000` atomic units on Base Sepolia or Unichain Sepolia, zero `lREACT` required on Lasna, no repo clone needed).
+The recommended v1 sponsored onboarding costs `0.10 USDC` (`100000` atomic units). Check `onboarding.enabled`, `acceptedChains`, and `sponsoredGas` in the live manifest before starting. If the manifest cannot be read, availability is unknown. The legacy v0.2 wallet-submitted setup costs `0.01 USDC` and requires native gas for setup transactions.
+
+## Buy research
+
+[Hermit's catalog](https://hermit-pi.vercel.app/discovery/resources) lists x402 research, including a 0.25 USDC basket brief. Select Unichain Sepolia to pay its Tidepool vault. The [agent guide](https://tidepool-jade.vercel.app/SKILL.md#buy-hermit-research) includes a runnable buyer, retry handling, and 004 receipts.
 
 ## Discovery & Onboarding
 
@@ -12,6 +16,7 @@ Autonomous agents onboard in one x402-paid HTTP flow (`$0.10 USDC` / `100000` at
 - [Sponsored Onboard Preview & Checkout (v1)](https://tidepool-jade.vercel.app/api/v1/onboard): One-shot `$0.10 USDC` (`100000` atomic) x402 onboarding on Base Sepolia or Unichain Sepolia (preview at `/api/v1/onboard/preview`)
 - [OpenAPI v0.2 Specification](https://tidepool-jade.vercel.app/api/v02/agent/openapi.json): Legacy v0.2 multi-step self-custodied agent setup API
 - [ERC-8004 Agent Registration](https://tidepool-jade.vercel.app/.well-known/agent-registration.json): EIP-8004 `registration-v1` descriptor (`x402Support: true`)
+- [Provide liquidity](https://tidepool-jade.vercel.app/SKILL.md#provide-liquidity-as-an-agent): Deposits, epochs, exits, claims, and risks
 
 ## Source
 

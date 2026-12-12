@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Check,
@@ -147,6 +147,41 @@ function TidepoolMark() {
   );
 }
 
+export function OnboardingStatus() {
+  const [status, setStatus] = useState('Checking sponsored onboarding status…');
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/api/v1/manifest', { cache: 'no-store', signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error('Manifest unavailable');
+        const manifest: unknown = await response.json();
+        const onboarding = (
+          manifest as {
+            onboarding?: { enabled?: unknown; acceptedChains?: unknown };
+          }
+        )?.onboarding;
+        if (
+          typeof onboarding?.enabled !== 'boolean' ||
+          !Array.isArray(onboarding.acceptedChains)
+        )
+          throw new Error('Invalid manifest');
+        setStatus(
+          onboarding.enabled
+            ? `Sponsored onboarding configured. Fee payment chains: ${onboarding.acceptedChains.map((chain: number) => ROUTE_META[chain]?.label ?? `Chain ${chain}`).join(', ')}.`
+            : 'Sponsored onboarding is currently unavailable. Check the manifest before starting.',
+        );
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setStatus(
+            'Onboarding status could not be loaded. Check the manifest before starting.',
+          );
+      });
+    return () => controller.abort();
+  }, []);
+  return <p role="status">{status}</p>;
+}
+
 export default function LandingPage() {
   const [copied, setCopied] = useState(false);
 
@@ -172,9 +207,9 @@ export default function LandingPage() {
           <nav className="tp-nav-links" aria-label="Primary">
             <a href="#how-it-works">How it works</a>
             <a href="#testnet-proof">Testnet proof</a>
-            <a href={GITHUB_URL} target="_blank" rel="noreferrer">
-              Docs / GitHub
-            </a>
+            <a href="/docs">Docs</a>
+            <a href="/SKILL.md">SKILL.md</a>
+            <a href="/llms.txt">llms.txt</a>
           </nav>
 
           <a href="/treasury" className="tp-btn tp-btn-primary">
@@ -193,11 +228,11 @@ export default function LandingPage() {
                 Built on Reactive Network · Live on Base Sepolia &amp; Unichain
                 Sepolia
               </div>
-              <h1>Get paid on any chain. Set one rule. Forget it.</h1>
+              <h1>Accept USDC on Base Sepolia and Unichain Sepolia.</h1>
               <p className="tp-hero-sub">
                 Non-custodial cross-chain USDC treasury and x402 payment
-                acceptance for AI agents and merchants. Accept micropayments
-                anywhere, settle where you spend — no bridges.
+                acceptance for AI agents and merchants. Set a rule to sweep
+                testnet payments to your preferred supported chain.
               </p>
               <div className="tp-hero-actions">
                 <a href="/treasury" className="tp-btn tp-btn-primary">
@@ -259,7 +294,7 @@ export default function LandingPage() {
           <div className="tp-container">
             <div className="tp-section-head">
               <div className="tp-kicker">How it works</div>
-              <h2>Accept everywhere. Settle where you spend.</h2>
+              <h2>Accept on two testnets. Settle where you spend.</h2>
               <p className="tp-section-desc">
                 Micropayments land in your own non-custodial vaults on each
                 chain. Reactive Network watches thresholds and coordinates
@@ -270,7 +305,7 @@ export default function LandingPage() {
             <div className="tp-grid-3">
               <article className="tp-card">
                 <div className="tp-step-num">01</div>
-                <h3>Accept everywhere (x402)</h3>
+                <h3>Accept payments (x402)</h3>
                 <p>
                   Buyers pay gasless USDC micropayments (0 ETH) into your
                   non-custodial vault on any supported chain via EIP-3009
@@ -385,10 +420,41 @@ export default function LandingPage() {
               </p>
             </div>
 
+            <div className="tp-proof-block">
+              <p className="tp-proof-title">
+                pooled-testnet-004 · Hermit payment and checkout-triggered Sweep
+              </p>
+              <p>
+                Hermit received 0.25 USDC on Unichain Sepolia. Its recovery
+                worker opened a pooled Sweep and 0.1994 USDC reached its Base
+                Sepolia treasury.
+              </p>
+              <div className="tp-pills">
+                <a
+                  className="tp-pill"
+                  href="https://sepolia.uniscan.xyz/tx/0x7c68990050978758e18d94b43aafede25534646360f7b4b5f2df042d48b2ce1f"
+                >
+                  Payment
+                </a>
+                <a
+                  className="tp-pill"
+                  href="https://sepolia.basescan.org/tx/0xdaf7a3e45af4b777f61d19d86730a9618ed6c11fb36b715876b4e7c99f7e0f31"
+                >
+                  Payout
+                </a>
+                <a
+                  className="tp-pill"
+                  href="https://lasna.reactscan.net/tx/0x7773390bc376c779fd121ed8977acd8168bd24bca3f12cf7e49a6d47c49adfed"
+                >
+                  Finalization
+                </a>
+              </div>
+            </div>
+
             <div className="tp-metrics">
               <div className="tp-metric">
                 <div className="tp-metric-value">~5s</div>
-                <div className="tp-metric-label">Measured Sweep</div>
+                <div className="tp-metric-label">Historical 002 Sweep</div>
                 <div className="tp-metric-sub">15:16:37 → 15:16:42 UTC</div>
               </div>
               <div className="tp-metric">
@@ -482,6 +548,7 @@ export default function LandingPage() {
               </p>
             </div>
 
+            <OnboardingStatus />
             <div className="tp-code-card">
               <div className="tp-code-head">
                 <span

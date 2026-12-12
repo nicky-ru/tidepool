@@ -169,6 +169,8 @@ pnpm --filter @reactive402/contracts deploy:testnet --profile v0.2 \
 2. **Initialize dual-chain `AGENT_SERVICE_OWNER` vaults & long-TTL signed endpoint:**
    - From the `AGENT_SERVICE_OWNER` account, call `PooledRouter.createMerchantVault()` on **both** Base Sepolia (`84532`) and Unichain Sepolia (`1301`).
    - Sign and publish a long-TTL `SignedMerchantEndpoint` (`PUT /api/v02/merchants/<serviceMerchantId>/endpoint` with `acceptedChainIds: [84532, 1301]`, `endpointId: "report"`, and `expiresAt` far enough in the future for the deployment window) so both `/api/v02/agent` (Base Sepolia) and `/api/v1/onboard` (Base Sepolia or Unichain Sepolia) checkouts resolve cleanly.
+   - For the current 004 deployment, the service owner is `0x3b829cDbc28af09FBB0477802DF60Bcbdf389d53` and its merchant ID is `0xae666a32b90734a8dec61f09f1dd0efa68d99ecd03ef584705f58c48a6f2176c`. Fetch the existing endpoint, increase its revision, set `issuedAt` and `expiresAt` as decimal Unix seconds, and sign the canonical `merchantEndpointMessage` with this owner. Publish the signed document to the endpoint above. Keep the expiry and revision in the release record and renew before expiry.
+   - The last observed revision is `2`, with expiry `1796890977` (December 10, 2026 at 08:22:57 UTC). As of December 12 it is expired. The owner signer is required to publish a renewal.
 3. **Configure `ONBOARD_RELAYER_PRIVATE_KEY` (dedicated relayer key):**
    - Generate and fund a dedicated relayer key `ONBOARD_RELAYER_PRIVATE_KEY` (plus optional per-chain overrides `ONBOARD_RELAYER_PRIVATE_KEY_84532`, `ONBOARD_RELAYER_PRIVATE_KEY_1301`, `ONBOARD_RELAYER_PRIVATE_KEY_5318007`) with `lREACT` on Reactive Lasna (`5318007`) and native ETH on Base Sepolia (`84532`) and Unichain Sepolia (`1301`) to sponsor `PooledRouter.createMerchantVaultFor` and `TreasuryMandates.setPolicyBySig`.
    - **NEVER reuse facilitator `SPONSOR_PRIVATE_KEY_84532` or `SPONSOR_PRIVATE_KEY_1301` as `ONBOARD_RELAYER_PRIVATE_KEY*`!** Sharing an EOA key between the facilitator and the onboarding relayer causes concurrent nonce collisions and stalls both EIP-3009 settlements and onboarding transactions.
@@ -189,6 +191,7 @@ curl -i https://tidepool-jade.vercel.app/tidepool-icon.svg
 
 # Live manifest (or alias /api/deployments/current), quote & onboard preview
 curl -s https://tidepool-jade.vercel.app/api/v1/manifest | jq
+curl -s https://tidepool-jade.vercel.app/api/v02/merchants/0xae666a32b90734a8dec61f09f1dd0efa68d99ecd03ef584705f58c48a6f2176c/endpoint | jq '{revision: .document.revision, expiresAt: .document.expiresAt}'
 curl -s "https://tidepool-jade.vercel.app/api/v1/quote?sourceChainId=84532&destinationChainId=1301&grossLot=1000000" | jq
 curl -s "https://tidepool-jade.vercel.app/api/v1/onboard/preview?ownerAddress=<AGENT_EOA>&sourceChainId=84532" | jq
 

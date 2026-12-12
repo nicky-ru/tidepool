@@ -2,6 +2,10 @@
 
 ## Current release (`v0.3` in progress — Zero Worker · Zero Indexer)
 
+### Onboarding fee endpoint expired (December 12, 2026)
+
+The signed service merchant endpoint revision 2 expired at Unix time `1796890977` (December 10, 2026 at 08:22:57 UTC). The public manifest reports onboarding disabled and no accepted fee chains. The Base and Unichain source-vault relayer keys are reported as configured. Publishing a renewed endpoint requires the service owner signer `0x3b829cDbc28af09FBB0477802DF60Bcbdf389d53`, which was unavailable in the local environment. No renewal was submitted. See the [renewal procedure](RUNBOOK.md#post-deploy-initialization).
+
 - **Protocol & Contracts:** Pooled two-chain settlement (`PooledRouter`, `PoolVault`, `PooledCoordinator`, `TreasuryMandates`, `PoolShareRegister`, `SweepAutomator`) with pure event-driven on-chain Sweep automation on Reactive Lasna (no worker, no Cron, no indexer). `pooled-testnet-004` deployed on Base Sepolia (`84532`), Unichain Sepolia (`1301`), and Reactive Lasna (`5318007`); `pooled-testnet-002` evidence preserved below.
 - **Autonomous Agent Onboarding:** x402-gated treasury setup API (`/api/v02/agent`, `/api/v02/agent/openapi.json`, `/api/v02/treasury-setups`) and resumable CLI (`agent:setup`) with direct-RPC status reads.
 - **Web App:** Direct-RPC `/treasury`, `/pools`, `/liquidity`, and `/operator/v02` (including `SweepAutomator` reserve tracking and client-side corrective rebalancing).
