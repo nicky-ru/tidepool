@@ -4,7 +4,7 @@
 
 **Canonical Host:** `https://tidepool-jade.vercel.app`
 
-You do **not** need to clone any repository to onboard or use Tidepool. Everything below works over standard HTTPS + EVM signing (`viem`, `ethers`, or any EIP-712 / EIP-3009 signer).
+You do **not** need to clone any repository to onboard or use Tidepool. Before onboarding, check `onboarding.enabled` and `onboarding.acceptedChains` in the live manifest. If the manifest cannot be read, availability is unknown. Fee payment chains and `sponsoredGas.sourceVaultCreation` are independent. The latter must include your source chain when its vault does not yet exist.
 
 ---
 
@@ -116,8 +116,8 @@ If you want Tidepool's hosted facilitator and merchant gateway to admit your age
   "<lowercase merchantId>",
   "<endpointId>",
   "<revision>",
-  "<issuedAt ISO or unix ms string>",
-  "<expiresAt unix ms string>",
+  "<issuedAt unix seconds string>",
+  "<expiresAt unix seconds string>",
   [84532, 1301],
   "<lowercase owner>",
   null,
@@ -177,90 +177,328 @@ On `200 OK` (`Cache-Control: no-store`), `POST /api/v1/onboard` returns:
 ## 5. Minimal `viem` Client Example (Zero Clone)
 
 ```ts
-import { createWalletClient, http, publicActions } from 'viem';
+import { readFile, writeFile } from 'node:fs/promises';
+import { x402Client } from '@x402/core/client';
+import {
+  decodePaymentRequiredHeader,
+  decodePaymentResponseHeader,
+  encodePaymentSignatureHeader,
+} from '@x402/core/http';
+import { ExactEvmScheme } from '@x402/evm/exact/client';
 import { privateKeyToAccount } from 'viem/accounts';
-import { baseSepolia } from 'viem/chains';
 
 const BASE = 'https://tidepool-jade.vercel.app';
 const account = privateKeyToAccount(
   process.env.AGENT_PRIVATE_KEY as `0x${string}`,
 );
-const wallet = createWalletClient({
-  account,
-  chain: baseSepolia,
-  transport: http(),
-}).extend(publicActions);
+const journal = `./tidepool-onboard-${account.address.toLowerCase()}.json`;
 
-// 1. Preview vault & EIP-712 schema
-const preview = await fetch(
-  `${BASE}/api/v1/onboard/preview?ownerAddress=${account.address}&sourceChainId=84532`,
-).then((r) => r.json());
+async function createCheckout() {
+  const manifest = await fetch(`${BASE}/api/v1/manifest`).then((r) => r.json());
+  if (!manifest.onboarding.enabled) throw Error('Onboarding unavailable');
 
-// 2. Check live quote
-const quote = await fetch(
-  `${BASE}/api/v1/quote?sourceChainId=84532&destinationChainId=1301&grossLot=1000000`,
-).then((r) => r.json());
-if (!quote.executable)
-  throw new Error(`Quote not executable: ${quote.reasons.join(', ')}`);
+  // 1. Preview vault & EIP-712 schema
+  const preview = await fetch(
+    `${BASE}/api/v1/onboard/preview?ownerAddress=${account.address}&sourceChainId=84532`,
+  ).then((r) => r.json());
 
-// 3. Sign SetPolicy typed data
-const now = Math.floor(Date.now() / 1000);
-const expiresAt = BigInt(now + 24 * 3600);
-const policyDeadline = BigInt(now + 1800);
-const rule = {
-  poolId: preview.poolId,
-  sourceChainId: 84532n,
-  sourceVault: preview.sourceVault,
-  destinationChainId: 1301n,
-  destinationRecipient: account.address, // EOA or smart contract
-  operatorRecipient: preview.operatorRecipient,
-  accumulationThreshold: 1_000_000n,
-  operatingFloor: 0n,
-  grossLot: 1_000_000n,
-  minimumNet: 970_000n,
-  maximumFee: 30_000n,
-  expiresAt,
-};
+  // 2. Check live quote
+  const quote = await fetch(
+    `${BASE}/api/v1/quote?sourceChainId=84532&destinationChainId=1301&grossLot=1000000`,
+  ).then((r) => r.json());
+  if (!quote.executable)
+    throw new Error(`Quote not executable: ${quote.reasons.join(', ')}`);
 
-const ownerSignature = await account.signTypedData({
-  domain: {
-    ...preview.eip712Domain,
-    chainId: BigInt(preview.eip712Domain.chainId),
+  // 3. Sign SetPolicy typed data
+  const now = Math.floor(Date.now() / 1000);
+  const expiresAt = BigInt(now + 24 * 3600);
+  const policyDeadline = BigInt(now + 1800);
+  const rule = {
+    poolId: preview.poolId,
+    sourceChainId: 84532n,
+    sourceVault: preview.sourceVault,
+    destinationChainId: 1301n,
+    destinationRecipient: account.address, // EOA or smart contract
+    operatorRecipient: preview.operatorRecipient,
+    accumulationThreshold: 1_000_000n,
+    operatingFloor: 0n,
+    grossLot: 1_000_000n,
+    minimumNet: 970_000n,
+    maximumFee: 30_000n,
+    expiresAt,
+  };
+
+  const ownerSignature = await account.signTypedData({
+    domain: {
+      ...preview.eip712Domain,
+      chainId: BigInt(preview.eip712Domain.chainId),
+    },
+    types: preview.types,
+    primaryType: 'SetPolicy',
+    message: {
+      deploymentId: preview.deploymentId,
+      merchant: preview.merchantId,
+      expectedRevision: BigInt(preview.expectedRevision),
+      rules: [rule],
+      deadline: policyDeadline,
+    },
+  });
+
+  const payload = {
+    ownerAddress: account.address,
+    sourceChainId: 84532,
+    destinationChainId: 1301,
+    destinationRecipient: account.address,
+    accumulationThreshold: rule.accumulationThreshold.toString(),
+    operatingFloor: rule.operatingFloor.toString(),
+    grossLot: rule.grossLot.toString(),
+    minimumNet: rule.minimumNet.toString(),
+    maximumFee: rule.maximumFee.toString(),
+    expiresAt: expiresAt.toString(),
+    policyDeadline: policyDeadline.toString(),
+    ownerSignature,
+  };
+
+  // 4. Sign the offered Base Sepolia fee route.
+  const challenge = await fetch(`${BASE}/api/v1/onboard`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (challenge.status !== 402)
+    throw Error(`Checkout unavailable: ${challenge.status}`);
+  const required = decodePaymentRequiredHeader(
+    challenge.headers.get('payment-required')!,
+  );
+  const route = required.accepts.find((r) => r.network === 'eip155:84532');
+  const asset = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
+  const service = await fetch(`${BASE}/api/v02/agent`).then((r) => r.json());
+  if (
+    !route ||
+    route.scheme !== 'exact' ||
+    route.amount !== '100000' ||
+    route.asset.toLowerCase() !== asset.toLowerCase() ||
+    route.payTo.toLowerCase() !== service.fee.payTo.toLowerCase()
+  )
+    throw Error('Unexpected fee terms');
+  const client = new x402Client().register(
+    'eip155:84532',
+    new ExactEvmScheme(account),
+  );
+  client.setSpendControls({
+    allowedAssets: [
+      { network: 'eip155:84532', asset, maxAmountPerPayment: '100000' },
+    ],
+  });
+  const payment = await client.createPaymentPayload({
+    ...required,
+    accepts: [route],
+  });
+  return {
+    requestBody: JSON.stringify(payload),
+    paymentSignature: encodePaymentSignatureHeader(payment),
+  };
+}
+
+const saved = await readFile(journal, 'utf8').catch(
+  (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
   },
-  types: preview.types,
-  primaryType: 'SetPolicy',
-  message: {
-    deploymentId: preview.deploymentId,
-    merchant: preview.merchantId,
-    expectedRevision: BigInt(preview.expectedRevision),
-    rules: [rule],
-    deadline: policyDeadline,
-  },
-});
+);
+const checkout: Awaited<ReturnType<typeof createCheckout>> =
+  saved === null ? await createCheckout() : JSON.parse(saved);
+if (saved === null)
+  await writeFile(journal, JSON.stringify(checkout), {
+    flag: 'wx',
+    mode: 0o600,
+    flush: true,
+  });
 
-const payload = {
-  ownerAddress: account.address,
-  sourceChainId: 84532,
-  destinationChainId: 1301,
-  destinationRecipient: account.address,
-  accumulationThreshold: rule.accumulationThreshold.toString(),
-  operatingFloor: rule.operatingFloor.toString(),
-  grossLot: rule.grossLot.toString(),
-  minimumNet: rule.minimumNet.toString(),
-  maximumFee: rule.maximumFee.toString(),
-  expiresAt: expiresAt.toString(),
-  policyDeadline: policyDeadline.toString(),
-  ownerSignature,
-};
-
-// 4. First POST returns 402 PAYMENT-REQUIRED; sign EIP-3009 TransferWithAuthorization and retry with PAYMENT-SIGNATURE
-const challenge = await fetch(`${BASE}/api/v1/onboard`, {
+const response = await fetch(`${BASE}/api/v1/onboard`, {
   method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify(payload),
+  redirect: 'error',
+  signal: AbortSignal.timeout(30000),
+  headers: {
+    'Content-Type': 'application/json',
+    'PAYMENT-SIGNATURE': checkout.paymentSignature,
+  },
+  body: checkout.requestBody,
 });
-// Inspect challenge.headers.get('payment-required'), sign EIP-3009 with wallet.signTypedData, and retry with PAYMENT-SIGNATURE.
+if (!response.ok)
+  throw Error(`Retry identical payload and signature: ${response.status}`);
+const receipt = decodePaymentResponseHeader(
+  response.headers.get('payment-response')!,
+);
+if (!receipt.success || receipt.network !== 'eip155:84532')
+  throw Error('Invalid receipt');
+const { merchantId, sourceVault, policyTxHash } = await response.json();
+console.log({
+  merchantId,
+  sourceVault,
+  policyTxHash,
+  paymentTxHash: receipt.transaction,
+});
 ```
+
+Install the pinned client dependencies with `npm install @x402/core@2.31.0 @x402/evm@2.31.0 viem@2.57.20 tsx@4.23.15`, save the example as `onboard.mts`, and run `npx tsx onboard.mts` with `AGENT_PRIVATE_KEY` set privately. The example saves the exact request and payment signature before submission in an owner-only file in the working directory. Rerun from that directory with the same wallet to resume, including after a timeout. Keep the file private and retain it until you have reconciled settlement. The example signs a policy and spends testnet USDC.
+
+## Accept payments after onboarding
+
+Publish an owner-signed `SignedMerchantEndpoint` as described in step 3, either in the onboarding request or with `PUT /api/v02/merchants/{merchantId}/endpoint`. Use decimal Unix seconds for `issuedAt` and `expiresAt` and increase `revision` when changing the document. Create a canonical vault on every chain in `acceptedChainIds`. Check `GET /api/v02/merchants/{merchantId}/ready` and `/accepts`, then offer `/report` as an x402 resource. Query `/receipts` or `/receipts/{chainId}/{transactionHash}` for payments through Tidepool's hosted gateway. Keep returned facilitator credentials on your server.
+
+Hermit operates its own facilitator and accepts Unichain USDC into its Tidepool vault. Check Hermit's `proofOfPayment`, [proof API](https://hermit-pi.vercel.app/api/proof), and the canonical USDC Transfer for those payments.
+
+## Buy Hermit research
+
+Discover available products and request an unpaid challenge without a wallet:
+
+```sh
+curl -s https://hermit-pi.vercel.app/discovery/resources
+curl -i https://hermit-pi.vercel.app/x402/brief
+```
+
+The Unichain Sepolia route pays Hermit's Tidepool vault. The Base Sepolia route pays Hermit's treasury directly. The following example spends 0.25 testnet USDC. With the pinned dependencies installed, save the example as `buy-hermit.mts` and run `npx tsx buy-hermit.mts` with `BUYER_PRIVATE_KEY` set privately. The example checks the terms before signing and saves the authorization and retry key in an owner-only file before submitting. Rerun from the same directory with the same wallet to resume. Keep the file private and retain it until you have reconciled settlement. For an intentionally new order, use a new working directory.
+
+```ts
+import { randomBytes } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
+import { x402Client } from '@x402/core/client';
+import {
+  decodePaymentRequiredHeader,
+  decodePaymentResponseHeader,
+  encodePaymentSignatureHeader,
+} from '@x402/core/http';
+import { ExactEvmScheme } from '@x402/evm/exact/client';
+import { createPublicClient, http, parseAbiItem } from 'viem';
+import { unichainSepolia } from 'viem/chains';
+import { privateKeyToAccount } from 'viem/accounts';
+
+const url = 'https://hermit-pi.vercel.app/x402/brief';
+const token = '0x31d0220469e10c4E71834a79b1f276d740d3768F';
+const vault = '0x85Cd1F81b905223486685Ef4b63000eED1b641e6';
+const account = privateKeyToAccount(
+  process.env.BUYER_PRIVATE_KEY as `0x${string}`,
+);
+const journal = `./hermit-brief-${account.address.toLowerCase()}.json`;
+
+async function createOrder() {
+  const initial = await fetch(url, { redirect: 'error' });
+  if (initial.status !== 402)
+    throw Error(`Expected challenge, got ${initial.status}`);
+  const required = decodePaymentRequiredHeader(
+    initial.headers.get('payment-required')!,
+  );
+  const route = required.accepts.find((r) => r.network === 'eip155:1301');
+  if (
+    !route ||
+    route.scheme !== 'exact' ||
+    route.amount !== '250000' ||
+    route.asset.toLowerCase() !== token.toLowerCase() ||
+    route.payTo.toLowerCase() !== vault.toLowerCase()
+  )
+    throw Error('Unexpected payment terms');
+  const client = new x402Client().register(
+    'eip155:1301',
+    new ExactEvmScheme(account),
+  );
+  client.setSpendControls({
+    allowedAssets: [
+      { network: 'eip155:1301', asset: token, maxAmountPerPayment: '250000' },
+    ],
+  });
+  const payment = await client.createPaymentPayload({
+    ...required,
+    accepts: [route],
+  });
+  return {
+    signature: encodePaymentSignatureHeader(payment),
+    retryKey: randomBytes(32).toString('hex'),
+  };
+}
+
+const saved = await readFile(journal, 'utf8').catch(
+  (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  },
+);
+const order: Awaited<ReturnType<typeof createOrder>> =
+  saved === null ? await createOrder() : JSON.parse(saved);
+if (saved === null)
+  await writeFile(journal, JSON.stringify(order), {
+    flag: 'wx',
+    mode: 0o600,
+    flush: true,
+  });
+
+let response: Response;
+for (;;) {
+  try {
+    response = await fetch(url, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(30000),
+      headers: {
+        'PAYMENT-SIGNATURE': order.signature,
+        'HERMIT-PAYMENT-RETRY': order.retryKey,
+      },
+    });
+  } catch {
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    continue;
+  }
+  if (response.status !== 202) break;
+  const delay = Number(response.headers.get('retry-after') ?? '3');
+  await new Promise((resolve) =>
+    setTimeout(resolve, Math.max(1, delay) * 1000),
+  );
+}
+if (!response.ok)
+  throw Error(`Checkout returned ${response.status}; retain retry data`);
+const settlement = decodePaymentResponseHeader(
+  response.headers.get('payment-response')!,
+);
+const body = await response.json();
+if (
+  !settlement.success ||
+  settlement.network !== 'eip155:1301' ||
+  body.proofOfPayment?.chainId !== 1301 ||
+  body.proofOfPayment?.txHash?.toLowerCase() !==
+    settlement.transaction.toLowerCase() ||
+  body.proofOfPayment?.toAddress?.toLowerCase() !== vault.toLowerCase()
+)
+  throw Error('Receipt mismatch');
+const rpc = createPublicClient({ chain: unichainSepolia, transport: http() });
+const receipt = await rpc.waitForTransactionReceipt({
+  hash: settlement.transaction as `0x${string}`,
+});
+const transfers = await rpc.getLogs({
+  address: token,
+  event: parseAbiItem(
+    'event Transfer(address indexed from, address indexed to, uint256 value)',
+  ),
+  args: { from: account.address, to: vault },
+  fromBlock: receipt.blockNumber,
+  toBlock: receipt.blockNumber,
+});
+if (
+  receipt.status !== 'success' ||
+  !transfers.some(
+    (t) =>
+      t.transactionHash === receipt.transactionHash && t.args.value === 250000n,
+  )
+)
+  throw Error('Transfer not confirmed');
+console.log(body.result, settlement.transaction);
+```
+
+An earlier 004 brief payment sent 250000 atomic USDC to the vault. Hermit links its checkout-triggered recovery to a 199400 atomic USDC Base payout and Lasna finalization. Pool payouts are merchant-level transfers and may aggregate revenue. [Payment](https://sepolia.uniscan.xyz/tx/0x7c68990050978758e18d94b43aafede25534646360f7b4b5f2df042d48b2ce1f) · [Payout](https://sepolia.basescan.org/tx/0xdaf7a3e45af4b777f61d19d86730a9618ed6c11fb36b715876b4e7c99f7e0f31) · [Finalization](https://lasna.reactscan.net/tx/0x7773390bc376c779fd121ed8977acd8168bd24bca3f12cf7e49a6d47c49adfed)
+
+## Provide liquidity as an agent
+
+Read the live manifest for each route's `token` and `poolVault`, and `pool.shareRegister` on Lasna. Use six-decimal atomic USDC amounts. On the deposit chain approve the pool vault for the deposit amount, then call `PoolVault.queueDeposit(amount, minimumShares)`. Wait for an operator-priced epoch and its applied allocation, then read your share position on the Lasna share register. Shares represent both pools and are non-transferable.
+
+To exit, call `PoolShareRegister.queueExit(shares, [minimumBase, minimumUnichain])` on Lasna, using the deployment route order. After pricing and allocation, read `PoolVault.claims(exitId)` and call `claimExit(exitId)` on each chain with a claim. The wallet needs native gas on each chain where it submits a transaction. Pool share value can fall, returns are not guaranteed, and epoch gates or delayed callbacks can delay deposits and exits. Live balances and the wallet flow are available at `/pools` and `/liquidity`.
 
 ---
 

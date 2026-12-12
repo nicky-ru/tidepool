@@ -3,12 +3,22 @@ import { test, expect } from '@playwright/test';
 test('renders the Tidepool landing page at / and navigates to /treasury', async ({
   page,
 }) => {
+  await page.route('**/api/v1/manifest', (route) =>
+    route.fulfill({
+      json: { onboarding: { enabled: false, acceptedChains: [] } },
+    }),
+  );
   await page.goto('/');
   await expect(page).toHaveURL(/\/$/);
   await expect(page).toHaveTitle('Tidepool');
   await expect(
     page.getByRole('heading', {
-      name: 'Get paid on any chain. Set one rule. Forget it.',
+      name: 'Accept USDC on Base Sepolia and Unichain Sepolia.',
+    }),
+  ).toBeVisible();
+  await expect(
+    page.getByText('Sponsored onboarding is currently unavailable.', {
+      exact: false,
     }),
   ).toBeVisible();
   await page.getByRole('link', { name: 'Open Treasury' }).first().click();

@@ -6,7 +6,15 @@
       "framework": "vite",
       "rewrites": [
         {
-          "source": "/((?!assets/|\\.well-known/|SKILL\\.md$|llms\\.txt$|tidepool-icon\\.svg$).*)",
+          "source": "/(docs|testnet|treasury|pools|liquidity|flow|operator/v02)(/)?",
+          "destination": "/index.html"
+        },
+        {
+          "source": "/treasury/(corrective|rebalancing|withdraw|vaults/[^/]+|intents/[^/]+|receipts/[^/]+/[^/]+)(/)?",
+          "destination": "/index.html"
+        },
+        {
+          "source": "/(pools/[^/]+|operator/v02/intents/[^/]+)(/)?",
           "destination": "/index.html"
         }
       ]
