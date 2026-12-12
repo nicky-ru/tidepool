@@ -177,6 +177,7 @@ On `200 OK` (`Cache-Control: no-store`), `POST /api/v1/onboard` returns:
 ## 5. Minimal `viem` Client Example (Zero Clone)
 
 ```ts
+import { readFile, writeFile } from 'node:fs/promises';
 import { x402Client } from '@x402/core/client';
 import {
   decodePaymentRequiredHeader,
@@ -190,113 +191,140 @@ const BASE = 'https://tidepool-jade.vercel.app';
 const account = privateKeyToAccount(
   process.env.AGENT_PRIVATE_KEY as `0x${string}`,
 );
-const manifest = await fetch(`${BASE}/api/v1/manifest`).then((r) => r.json());
-if (!manifest.onboarding.enabled) throw Error('Onboarding unavailable');
+const journal = `./tidepool-onboard-${account.address.toLowerCase()}.json`;
 
-// 1. Preview vault & EIP-712 schema
-const preview = await fetch(
-  `${BASE}/api/v1/onboard/preview?ownerAddress=${account.address}&sourceChainId=84532`,
-).then((r) => r.json());
+async function createCheckout() {
+  const manifest = await fetch(`${BASE}/api/v1/manifest`).then((r) => r.json());
+  if (!manifest.onboarding.enabled) throw Error('Onboarding unavailable');
 
-// 2. Check live quote
-const quote = await fetch(
-  `${BASE}/api/v1/quote?sourceChainId=84532&destinationChainId=1301&grossLot=1000000`,
-).then((r) => r.json());
-if (!quote.executable)
-  throw new Error(`Quote not executable: ${quote.reasons.join(', ')}`);
+  // 1. Preview vault & EIP-712 schema
+  const preview = await fetch(
+    `${BASE}/api/v1/onboard/preview?ownerAddress=${account.address}&sourceChainId=84532`,
+  ).then((r) => r.json());
 
-// 3. Sign SetPolicy typed data
-const now = Math.floor(Date.now() / 1000);
-const expiresAt = BigInt(now + 24 * 3600);
-const policyDeadline = BigInt(now + 1800);
-const rule = {
-  poolId: preview.poolId,
-  sourceChainId: 84532n,
-  sourceVault: preview.sourceVault,
-  destinationChainId: 1301n,
-  destinationRecipient: account.address, // EOA or smart contract
-  operatorRecipient: preview.operatorRecipient,
-  accumulationThreshold: 1_000_000n,
-  operatingFloor: 0n,
-  grossLot: 1_000_000n,
-  minimumNet: 970_000n,
-  maximumFee: 30_000n,
-  expiresAt,
-};
+  // 2. Check live quote
+  const quote = await fetch(
+    `${BASE}/api/v1/quote?sourceChainId=84532&destinationChainId=1301&grossLot=1000000`,
+  ).then((r) => r.json());
+  if (!quote.executable)
+    throw new Error(`Quote not executable: ${quote.reasons.join(', ')}`);
 
-const ownerSignature = await account.signTypedData({
-  domain: {
-    ...preview.eip712Domain,
-    chainId: BigInt(preview.eip712Domain.chainId),
-  },
-  types: preview.types,
-  primaryType: 'SetPolicy',
-  message: {
-    deploymentId: preview.deploymentId,
-    merchant: preview.merchantId,
-    expectedRevision: BigInt(preview.expectedRevision),
-    rules: [rule],
-    deadline: policyDeadline,
-  },
-});
+  // 3. Sign SetPolicy typed data
+  const now = Math.floor(Date.now() / 1000);
+  const expiresAt = BigInt(now + 24 * 3600);
+  const policyDeadline = BigInt(now + 1800);
+  const rule = {
+    poolId: preview.poolId,
+    sourceChainId: 84532n,
+    sourceVault: preview.sourceVault,
+    destinationChainId: 1301n,
+    destinationRecipient: account.address, // EOA or smart contract
+    operatorRecipient: preview.operatorRecipient,
+    accumulationThreshold: 1_000_000n,
+    operatingFloor: 0n,
+    grossLot: 1_000_000n,
+    minimumNet: 970_000n,
+    maximumFee: 30_000n,
+    expiresAt,
+  };
 
-const payload = {
-  ownerAddress: account.address,
-  sourceChainId: 84532,
-  destinationChainId: 1301,
-  destinationRecipient: account.address,
-  accumulationThreshold: rule.accumulationThreshold.toString(),
-  operatingFloor: rule.operatingFloor.toString(),
-  grossLot: rule.grossLot.toString(),
-  minimumNet: rule.minimumNet.toString(),
-  maximumFee: rule.maximumFee.toString(),
-  expiresAt: expiresAt.toString(),
-  policyDeadline: policyDeadline.toString(),
-  ownerSignature,
-};
-
-// 4. Sign the offered Base Sepolia fee route and retain the exact request and signature for retries.
-const challenge = await fetch(`${BASE}/api/v1/onboard`, {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify(payload),
-});
-if (challenge.status !== 402)
-  throw Error(`Checkout unavailable: ${challenge.status}`);
-const required = decodePaymentRequiredHeader(
-  challenge.headers.get('payment-required')!,
-);
-const route = required.accepts.find((r) => r.network === 'eip155:84532');
-const asset = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
-const service = await fetch(`${BASE}/api/v02/agent`).then((r) => r.json());
-if (
-  !route ||
-  route.scheme !== 'exact' ||
-  route.amount !== '100000' ||
-  route.asset.toLowerCase() !== asset.toLowerCase() ||
-  route.payTo.toLowerCase() !== service.fee.payTo.toLowerCase()
-)
-  throw Error('Unexpected fee terms');
-const client = new x402Client().register(
-  'eip155:84532',
-  new ExactEvmScheme(account),
-);
-const payment = await client.createPaymentPayload({
-  ...required,
-  accepts: [route],
-});
-const paymentSignature = encodePaymentSignatureHeader(payment);
-const submit = () =>
-  fetch(`${BASE}/api/v1/onboard`, {
-    method: 'POST',
-    redirect: 'error',
-    headers: {
-      'Content-Type': 'application/json',
-      'PAYMENT-SIGNATURE': paymentSignature,
+  const ownerSignature = await account.signTypedData({
+    domain: {
+      ...preview.eip712Domain,
+      chainId: BigInt(preview.eip712Domain.chainId),
     },
+    types: preview.types,
+    primaryType: 'SetPolicy',
+    message: {
+      deploymentId: preview.deploymentId,
+      merchant: preview.merchantId,
+      expectedRevision: BigInt(preview.expectedRevision),
+      rules: [rule],
+      deadline: policyDeadline,
+    },
+  });
+
+  const payload = {
+    ownerAddress: account.address,
+    sourceChainId: 84532,
+    destinationChainId: 1301,
+    destinationRecipient: account.address,
+    accumulationThreshold: rule.accumulationThreshold.toString(),
+    operatingFloor: rule.operatingFloor.toString(),
+    grossLot: rule.grossLot.toString(),
+    minimumNet: rule.minimumNet.toString(),
+    maximumFee: rule.maximumFee.toString(),
+    expiresAt: expiresAt.toString(),
+    policyDeadline: policyDeadline.toString(),
+    ownerSignature,
+  };
+
+  // 4. Sign the offered Base Sepolia fee route.
+  const challenge = await fetch(`${BASE}/api/v1/onboard`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-const response = await submit();
+  if (challenge.status !== 402)
+    throw Error(`Checkout unavailable: ${challenge.status}`);
+  const required = decodePaymentRequiredHeader(
+    challenge.headers.get('payment-required')!,
+  );
+  const route = required.accepts.find((r) => r.network === 'eip155:84532');
+  const asset = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
+  const service = await fetch(`${BASE}/api/v02/agent`).then((r) => r.json());
+  if (
+    !route ||
+    route.scheme !== 'exact' ||
+    route.amount !== '100000' ||
+    route.asset.toLowerCase() !== asset.toLowerCase() ||
+    route.payTo.toLowerCase() !== service.fee.payTo.toLowerCase()
+  )
+    throw Error('Unexpected fee terms');
+  const client = new x402Client().register(
+    'eip155:84532',
+    new ExactEvmScheme(account),
+  );
+  client.setSpendControls({
+    allowedAssets: [
+      { network: 'eip155:84532', asset, maxAmountPerPayment: '100000' },
+    ],
+  });
+  const payment = await client.createPaymentPayload({
+    ...required,
+    accepts: [route],
+  });
+  return {
+    requestBody: JSON.stringify(payload),
+    paymentSignature: encodePaymentSignatureHeader(payment),
+  };
+}
+
+const saved = await readFile(journal, 'utf8').catch(
+  (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  },
+);
+const checkout: Awaited<ReturnType<typeof createCheckout>> =
+  saved === null ? await createCheckout() : JSON.parse(saved);
+if (saved === null)
+  await writeFile(journal, JSON.stringify(checkout), {
+    flag: 'wx',
+    mode: 0o600,
+    flush: true,
+  });
+
+const response = await fetch(`${BASE}/api/v1/onboard`, {
+  method: 'POST',
+  redirect: 'error',
+  signal: AbortSignal.timeout(30000),
+  headers: {
+    'Content-Type': 'application/json',
+    'PAYMENT-SIGNATURE': checkout.paymentSignature,
+  },
+  body: checkout.requestBody,
+});
 if (!response.ok)
   throw Error(`Retry identical payload and signature: ${response.status}`);
 const receipt = decodePaymentResponseHeader(
@@ -304,10 +332,16 @@ const receipt = decodePaymentResponseHeader(
 );
 if (!receipt.success || receipt.network !== 'eip155:84532')
   throw Error('Invalid receipt');
-console.log(await response.json(), receipt.transaction);
+const { merchantId, sourceVault, policyTxHash } = await response.json();
+console.log({
+  merchantId,
+  sourceVault,
+  policyTxHash,
+  paymentTxHash: receipt.transaction,
+});
 ```
 
-Install the pinned client dependencies with `npm install @x402/core@2.31.0 @x402/evm@2.31.0 viem@2.57.20 tsx@4.23.15`, then run the example with `AGENT_PRIVATE_KEY` set in a private environment. Persist the payload and payment signature securely before submission so a restart can retry the same authorization. The example signs a policy and spends testnet USDC.
+Install the pinned client dependencies with `npm install @x402/core@2.31.0 @x402/evm@2.31.0 viem@2.57.20 tsx@4.23.15`, save the example as `onboard.mts`, and run `npx tsx onboard.mts` with `AGENT_PRIVATE_KEY` set privately. The example saves the exact request and payment signature before submission in an owner-only file in the working directory. Rerun from that directory with the same wallet to resume, including after a timeout. Keep the file private and retain it until you have reconciled settlement. The example signs a policy and spends testnet USDC.
 
 ## Accept payments after onboarding
 
@@ -324,10 +358,11 @@ curl -s https://hermit-pi.vercel.app/discovery/resources
 curl -i https://hermit-pi.vercel.app/x402/brief
 ```
 
-The Unichain Sepolia route pays Hermit's Tidepool vault. The Base Sepolia route pays Hermit's treasury directly. The following example spends 0.25 testnet USDC. Install the pinned dependencies listed above and run with `BUYER_PRIVATE_KEY` set privately. It checks the terms before signing and keeps the same authorization and retry key across pending responses. Preserve both values securely if resuming after a process restart.
+The Unichain Sepolia route pays Hermit's Tidepool vault. The Base Sepolia route pays Hermit's treasury directly. The following example spends 0.25 testnet USDC. With the pinned dependencies installed, save the example as `buy-hermit.mts` and run `npx tsx buy-hermit.mts` with `BUYER_PRIVATE_KEY` set privately. The example checks the terms before signing and saves the authorization and retry key in an owner-only file before submitting. Rerun from the same directory with the same wallet to resume. Keep the file private and retain it until you have reconciled settlement. For an intentionally new order, use a new working directory.
 
 ```ts
 import { randomBytes } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
 import { x402Client } from '@x402/core/client';
 import {
   decodePaymentRequiredHeader,
@@ -345,32 +380,58 @@ const vault = '0x85Cd1F81b905223486685Ef4b63000eED1b641e6';
 const account = privateKeyToAccount(
   process.env.BUYER_PRIVATE_KEY as `0x${string}`,
 );
-const initial = await fetch(url, { redirect: 'error' });
-if (initial.status !== 402)
-  throw Error(`Expected challenge, got ${initial.status}`);
-const required = decodePaymentRequiredHeader(
-  initial.headers.get('payment-required')!,
+const journal = `./hermit-brief-${account.address.toLowerCase()}.json`;
+
+async function createOrder() {
+  const initial = await fetch(url, { redirect: 'error' });
+  if (initial.status !== 402)
+    throw Error(`Expected challenge, got ${initial.status}`);
+  const required = decodePaymentRequiredHeader(
+    initial.headers.get('payment-required')!,
+  );
+  const route = required.accepts.find((r) => r.network === 'eip155:1301');
+  if (
+    !route ||
+    route.scheme !== 'exact' ||
+    route.amount !== '250000' ||
+    route.asset.toLowerCase() !== token.toLowerCase() ||
+    route.payTo.toLowerCase() !== vault.toLowerCase()
+  )
+    throw Error('Unexpected payment terms');
+  const client = new x402Client().register(
+    'eip155:1301',
+    new ExactEvmScheme(account),
+  );
+  client.setSpendControls({
+    allowedAssets: [
+      { network: 'eip155:1301', asset: token, maxAmountPerPayment: '250000' },
+    ],
+  });
+  const payment = await client.createPaymentPayload({
+    ...required,
+    accepts: [route],
+  });
+  return {
+    signature: encodePaymentSignatureHeader(payment),
+    retryKey: randomBytes(32).toString('hex'),
+  };
+}
+
+const saved = await readFile(journal, 'utf8').catch(
+  (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  },
 );
-const route = required.accepts.find((r) => r.network === 'eip155:1301');
-if (
-  !route ||
-  route.scheme !== 'exact' ||
-  route.amount !== '250000' ||
-  route.asset.toLowerCase() !== token.toLowerCase() ||
-  route.payTo.toLowerCase() !== vault.toLowerCase()
-)
-  throw Error('Unexpected payment terms');
-const client = new x402Client().register(
-  'eip155:1301',
-  new ExactEvmScheme(account),
-);
-const payment = await client.createPaymentPayload({
-  ...required,
-  accepts: [route],
-});
-const signature = encodePaymentSignatureHeader(payment);
-const retryKey = randomBytes(32).toString('hex');
-// Persist signature and retryKey privately before sending the payment.
+const order: Awaited<ReturnType<typeof createOrder>> =
+  saved === null ? await createOrder() : JSON.parse(saved);
+if (saved === null)
+  await writeFile(journal, JSON.stringify(order), {
+    flag: 'wx',
+    mode: 0o600,
+    flush: true,
+  });
+
 let response: Response;
 for (;;) {
   try {
@@ -378,8 +439,8 @@ for (;;) {
       redirect: 'error',
       signal: AbortSignal.timeout(30000),
       headers: {
-        'PAYMENT-SIGNATURE': signature,
-        'HERMIT-PAYMENT-RETRY': retryKey,
+        'PAYMENT-SIGNATURE': order.signature,
+        'HERMIT-PAYMENT-RETRY': order.retryKey,
       },
     });
   } catch {
