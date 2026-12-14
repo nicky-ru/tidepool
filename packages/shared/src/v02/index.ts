@@ -10,15 +10,48 @@ import {
 import { matchFields, intentFields } from './fields.js';
 export { pooledAbis } from './abis.js';
 
-export function rpcLogRangeLimit(error: unknown) {
-  if (typeof error !== 'object' || error === null || !('details' in error))
-    return undefined;
-  const { details } = error;
-  const limit =
-    typeof details === 'string'
-      ? /eth_getLogs is limited to a ([1-9][0-9]*) range/i.exec(details)?.[1]
-      : undefined;
-  return limit === undefined ? undefined : BigInt(limit);
+const logRangePatterns = [
+  /eth_getLogs is limited to a ([1-9][0-9]*) range/i,
+  /max(?:imum)?\s+block\s+range(?:\s*(?:is|of|:))?\s*([1-9][0-9]*)/i,
+  /up to a ([1-9][0-9]*) block range/i,
+  /exceeds?\s+max(?:imum)?\s+block\s+range[:\s]+([1-9][0-9]*)/i,
+  /block range.*?([1-9][0-9]*)\s*blocks?/i,
+] as const;
+
+function matchLogRange(text: string): bigint | undefined {
+  for (const pattern of logRangePatterns) {
+    const value = pattern.exec(text)?.[1];
+    if (value !== undefined) return BigInt(value);
+  }
+  return undefined;
+}
+
+export function rpcLogRangeLimit(error: unknown): bigint | undefined {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  for (
+    let depth = 0;
+    depth <= 4 && current !== null && current !== undefined;
+    depth++
+  ) {
+    if (typeof current === 'string') {
+      const match = matchLogRange(current);
+      if (match !== undefined) return match;
+      break;
+    }
+    if (typeof current !== 'object' || seen.has(current)) break;
+    seen.add(current);
+    const record = current as Record<string, unknown>;
+    for (const key of ['details', 'shortMessage', 'message'] as const) {
+      const text = record[key];
+      if (typeof text === 'string') {
+        const match = matchLogRange(text);
+        if (match !== undefined) return match;
+      }
+    }
+    current = record.cause;
+  }
+  return undefined;
 }
 
 const matchTuple = { type: 'tuple', components: matchFields } as const;

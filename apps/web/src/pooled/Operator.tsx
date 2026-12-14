@@ -18,6 +18,7 @@ import {
   chainName,
   eth,
   fresh,
+  readInterval,
   requireRoute,
   usd,
   useAction,
@@ -50,6 +51,7 @@ export function Operator(context: PoolContext) {
   const capability = useRead(
     authorized ? `${d.deploymentId}:${account}` : undefined,
     () => coordinatorOperator(d, account!).then(() => true),
+    readInterval(d, 60_000),
   );
   return (
     <>
@@ -92,8 +94,8 @@ export function Operator(context: PoolContext) {
 
 function Console(context: PoolContext & { account: Address }) {
   const { deployment: d, view, viewError, refresh, wallet, account } = context;
-  const pause = useRead(d.deploymentId, () => readPause(d));
-  const pool = useRead(d.deploymentId, () => poolTerms(d));
+  const pause = useRead(d.deploymentId, () => readPause(d), readInterval(d));
+  const pool = useRead(d.deploymentId, () => poolTerms(d), readInterval(d));
   const action = useAction(d, account, 'operator', () => {
     refresh();
     pause.refresh();

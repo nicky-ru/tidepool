@@ -4,6 +4,7 @@ import { isAddressEqual, type Hex } from 'viem';
 import {
   chainName,
   eth,
+  readInterval,
   requireRoute,
   usd,
   useAction,
@@ -58,6 +59,7 @@ export function IntentPage(
   const capability = useRead(
     expected ? deployment.deploymentId : undefined,
     () => coordinatorOperator(deployment, wallet.account!).then(() => true),
+    readInterval(deployment, 60_000),
   );
   const operator = capability.value === true && !capability.error;
   const intent = view?.intents.find((item) => item.matchId === id);
@@ -140,8 +142,10 @@ function IntentDetail({
   view,
   refresh,
 }: PoolContext & { intent: PooledIntentView; operator: boolean }) {
-  const legs = useRead(`${d.deploymentId}:${intent.matchId}`, () =>
-    originLegs(d, intent),
+  const legs = useRead(
+    `${d.deploymentId}:${intent.matchId}`,
+    () => originLegs(d, intent),
+    readInterval(d),
   );
   const action = useAction(
     d,

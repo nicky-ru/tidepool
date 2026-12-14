@@ -18,6 +18,7 @@ import {
   custom,
   defineChain,
   encodeFunctionData,
+  fallback,
   formatEther,
   http,
   isAddress,
@@ -66,20 +67,46 @@ function walletChain(id: number) {
     rpcUrls: { default: { http: [`http://127.0.0.1:${ports[id]}`] } },
   });
 }
+const testnetHttp = {
+  batch: { wait: 25, batchSize: 50 },
+  retryCount: 1,
+  retryDelay: 500,
+  timeout: 10_000,
+} as const;
+const localHttp = {
+  batch: { wait: 20, batchSize: 50 },
+  retryCount: 1,
+  retryDelay: 400,
+  timeout: 10_000,
+} as const;
+
+function buildClient(id: number) {
+  const network = networks.get(id);
+  if (network) {
+    const multicall = Boolean(
+      network.contracts &&
+      'multicall3' in network.contracts &&
+      network.contracts.multicall3,
+    );
+    return createPublicClient({
+      chain: walletChain(id),
+      ...(multicall ? { batch: { multicall: true } } : {}),
+      transport: fallback([
+        http(network.rpcUrls.default.http[0]!, testnetHttp),
+        http(`${api}/rpc/${id}`, testnetHttp),
+      ]),
+    });
+  }
+  return createPublicClient({
+    chain: walletChain(id),
+    transport: http(`${api}/rpc/${id}`, localHttp),
+  });
+}
+
 const clients = new Map(
   Object.keys(chainNames)
     .map(Number)
-    .map((id) => [
-      id,
-      createPublicClient({
-        chain: walletChain(id),
-        transport: http(`${api}/rpc/${id}`, {
-          retryCount: 2,
-          retryDelay: 400,
-          timeout: 10_000,
-        }),
-      }),
-    ]),
+    .map((id) => [id, buildClient(id)]),
 );
 export function client(id: number) {
   const result = clients.get(id);
@@ -96,6 +123,40 @@ const logHistory = new Map<
   }
 >();
 const logRanges = new Map<number, bigint>();
+const logBackoff = new Map<string, { failures: number; retryAfter: number }>();
+
+function isLogRangeOrBadRequest(error: unknown): boolean {
+  let current: unknown = error;
+  for (
+    let depth = 0;
+    depth < 4 && current !== null && typeof current === 'object';
+    depth++
+  ) {
+    const candidate = current as {
+      status?: unknown;
+      statusCode?: unknown;
+      message?: unknown;
+      shortMessage?: unknown;
+      details?: unknown;
+      cause?: unknown;
+    };
+    if (candidate.status === 400 || candidate.statusCode === 400) return true;
+    for (const field of [
+      candidate.details,
+      candidate.shortMessage,
+      candidate.message,
+    ]) {
+      if (
+        typeof field === 'string' &&
+        /block range|too many|limit|400/i.test(field)
+      ) {
+        return true;
+      }
+    }
+    current = candidate.cause;
+  }
+  return false;
+}
 
 export async function pooledLogs<Event>(
   d: PooledDeployment,
@@ -106,10 +167,14 @@ export async function pooledLogs<Event>(
   at?: { number: bigint; hash: Hash },
 ): Promise<Event[]> {
   if (!networks.has(chainId)) return read(start, at?.number ?? 'latest');
-  const rpc = client(chainId);
-  const tip = at ?? (await rpc.getBlock());
   const key = [d.deploymentId, chainId, filter, start].join(':');
   const previous = logHistory.get(key);
+  const backoff = logBackoff.get(key);
+  if (backoff && Date.now() < backoff.retryAfter) {
+    return (previous?.events ?? []) as Event[];
+  }
+  const rpc = client(chainId);
+  const tip = at ?? (await rpc.getBlock());
   let next = start;
   let events: Event[] = [];
   if (previous && previous.blockNumber <= tip.number) {
@@ -122,7 +187,10 @@ export async function pooledLogs<Event>(
       events = [...previous.events] as Event[];
     }
   }
-  if (next > tip.number) return events;
+  if (next > tip.number) {
+    logBackoff.delete(key);
+    return events;
+  }
   while (next <= tip.number) {
     const pageSize = logRanges.get(chainId) ?? 10_000n;
     const end =
@@ -131,14 +199,25 @@ export async function pooledLogs<Event>(
       events.push(...(await read(next, end)));
     } catch (error) {
       const limit = rpcLogRangeLimit(error);
-      if (limit === undefined || limit >= end - next + 1n) throw error;
-      logRanges.set(chainId, limit);
-      continue;
+      if (limit !== undefined && limit < end - next + 1n) {
+        logRanges.set(chainId, limit);
+        continue;
+      }
+      if (isLogRangeOrBadRequest(error) && pageSize > 500n) {
+        const smaller = pageSize / 2n < 500n ? 500n : pageSize / 2n;
+        logRanges.set(chainId, smaller);
+        continue;
+      }
+      const failures = (logBackoff.get(key)?.failures ?? 0) + 1;
+      const delay = Math.min(300_000, 60_000 * 2 ** (failures - 1));
+      logBackoff.set(key, { failures, retryAfter: Date.now() + delay });
+      throw error;
     }
     next = end + 1n;
   }
   if ((await rpc.getBlock({ blockNumber: tip.number })).hash !== tip.hash)
     throw new Error('Chain history changed during the read. Retry this view.');
+  logBackoff.delete(key);
   logHistory.set(key, {
     blockNumber: tip.number,
     blockHash: tip.hash,
@@ -221,7 +300,40 @@ export function isNotFound(error: unknown) {
   return error instanceof ApiError && error.status === 404;
 }
 
-export async function requireRegistry(d: PooledDeployment) {
+const VERIFY_TTL_MS = 300_000;
+type CacheEntry<T> = { value: T; expiresAt: number };
+const registryCache = new Map<
+  string,
+  CacheEntry<{
+    coord: ReturnType<typeof client>;
+    registry: { readonly abi: typeof C; readonly address: Address };
+  }>
+>();
+type RouteResult = {
+  rpc: ReturnType<typeof client>;
+  route: PooledDeployment['routes'][number];
+  router: { readonly abi: typeof R; readonly address: Address };
+};
+const routerCache = new Map<string, CacheEntry<RouteResult>>();
+const routeCache = new Map<string, CacheEntry<RouteResult>>();
+
+function cachedVerify<T>(
+  cache: Map<string, CacheEntry<T>>,
+  key: string,
+  force: boolean,
+): T | undefined {
+  if (force) return undefined;
+  const entry = cache.get(key);
+  if (!entry) return undefined;
+  if (Date.now() < entry.expiresAt) return entry.value;
+  cache.delete(key);
+  return undefined;
+}
+
+export async function requireRegistry(d: PooledDeployment, force = false) {
+  const key = `${d.deploymentId}:${d.coordinator.chainId}`;
+  const cached = cachedVerify(registryCache, key, force);
+  if (cached) return cached;
   const coord = client(d.coordinator.chainId);
   const registry = { abi: C, address: d.coordinator.address } as const;
   const [id, release, pool, system] = await Promise.all([
@@ -243,9 +355,21 @@ export async function requireRegistry(d: PooledDeployment) {
     throw new Error(
       'Live coordinator deployment changed. Reload this workspace.',
     );
-  return { coord, registry };
+  const result = { coord, registry };
+  registryCache.set(key, {
+    value: result,
+    expiresAt: Date.now() + VERIFY_TTL_MS,
+  });
+  return result;
 }
-export async function requireRouter(d: PooledDeployment, id: number) {
+export async function requireRouter(
+  d: PooledDeployment,
+  id: number,
+  force = false,
+) {
+  const key = `${d.deploymentId}:${id}`;
+  const cached = cachedVerify(routerCache, key, force);
+  if (cached) return cached;
   const route = d.routes.find((item) => item.chainId === id);
   if (!route) throw new Error('Unsupported payment chain.');
   const rpc = client(id);
@@ -265,11 +389,23 @@ export async function requireRouter(d: PooledDeployment, id: number) {
     !isAddressEqual(proxy, route.callbackProxy)
   )
     throw new Error('Live payment router changed. Reload this workspace.');
-  return { rpc, route, router };
+  const result = { rpc, route, router };
+  routerCache.set(key, {
+    value: result,
+    expiresAt: Date.now() + VERIFY_TTL_MS,
+  });
+  return result;
 }
 
-export async function requireRoute(d: PooledDeployment, id: number) {
-  const { rpc, route, router } = await requireRouter(d, id);
+export async function requireRoute(
+  d: PooledDeployment,
+  id: number,
+  force = false,
+) {
+  const key = `${d.deploymentId}:${id}`;
+  const cached = cachedVerify(routeCache, key, force);
+  if (cached) return cached;
+  const { rpc, route, router } = await requireRouter(d, id, force);
   const [vault, poolId, vaultRouter, vaultToken] = await Promise.all([
     rpc.readContract({
       ...router,
@@ -299,7 +435,12 @@ export async function requireRoute(d: PooledDeployment, id: number) {
     !isAddressEqual(vaultToken, route.token)
   )
     throw new Error('Live payment route changed. Reload this workspace.');
-  return { rpc, route, router };
+  const result = { rpc, route, router };
+  routeCache.set(key, {
+    value: result,
+    expiresAt: Date.now() + VERIFY_TTL_MS,
+  });
+  return result;
 }
 
 type BrowserWallet = Pick<EIP1193Provider, 'request'> &
@@ -497,6 +638,10 @@ export function useWallet() {
   };
 }
 
+export function readInterval(d: PooledDeployment, testnetMs = 30_000): number {
+  return d.release === 'local-v02-001' ? 3_000 : testnetMs;
+}
+
 export type LocalWallet = ReturnType<typeof useWallet>;
 type Load<T> = { key: string; value?: T; error?: string };
 export function useRead<T>(
@@ -520,6 +665,21 @@ export function useRead<T>(
     let timer: number | undefined;
     let loading = false;
     let queued = false;
+    let finished = false;
+    let lastCompletedAt = 0;
+
+    const isHidden = () => typeof document !== 'undefined' && document.hidden;
+
+    const scheduleTimer = (delay: number) => {
+      window.clearTimeout(timer);
+      timer = undefined;
+      if (disposed || finished || interval <= 0 || isHidden()) return;
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        if (!disposed && !isHidden()) request();
+      }, delay);
+    };
+
     const request = () => {
       if (loading) {
         queued = true;
@@ -527,8 +687,9 @@ export function useRead<T>(
       }
       loading = true;
       queued = false;
+      finished = false;
       window.clearTimeout(timer);
-      let finished = false;
+      timer = undefined;
       void loader
         .current()
         .then(
@@ -537,6 +698,7 @@ export function useRead<T>(
             if (!disposed) setResult({ key, value });
           },
           (error: unknown) => {
+            finished = false;
             if (!disposed)
               setResult((prev) => ({
                 key,
@@ -549,17 +711,42 @@ export function useRead<T>(
         )
         .finally(() => {
           loading = false;
+          lastCompletedAt = Date.now();
           if (disposed) return;
           if (queued && !finished) request();
-          else if (interval && !finished)
-            timer = window.setTimeout(request, interval);
+          else if (interval > 0 && !finished && !isHidden())
+            scheduleTimer(interval);
         });
     };
+
+    const onVisibilityChange = () => {
+      if (disposed) return;
+      if (isHidden()) {
+        window.clearTimeout(timer);
+        timer = undefined;
+        return;
+      }
+      if (!finished && interval > 0 && !loading) {
+        const elapsed = Date.now() - lastCompletedAt;
+        if (elapsed >= interval) {
+          request();
+        } else {
+          scheduleTimer(elapsed < 0 ? interval : interval - elapsed);
+        }
+      }
+    };
+
     refreshRef.current = request;
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
     request();
     return () => {
       disposed = true;
       window.clearTimeout(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
     };
   }, [key, interval]);
   return {

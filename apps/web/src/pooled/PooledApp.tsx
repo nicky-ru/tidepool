@@ -19,6 +19,7 @@ import {
   api,
   chainName,
   fresh,
+  readInterval,
   short,
   useRead,
   useWallet,
@@ -64,6 +65,7 @@ export default function PooledApp() {
         throw new Error('Treasury observations belong to another deployment.');
       return view;
     },
+    deployment ? readInterval(deployment) : 3_000,
   );
   const view = treasury.value;
   const disconnected = !wallet.account;

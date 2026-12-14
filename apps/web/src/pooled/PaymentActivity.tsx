@@ -16,6 +16,7 @@ import {
 interface ReceiptScope {
   deploymentId: string;
   merchantId: string;
+  interval?: number | undefined;
 }
 interface Payment {
   chainId: number;
@@ -48,33 +49,39 @@ function usePayments(scope: ReceiptScope, receipt?: ReceiptKey) {
     ? `/${receipt.chainId}/${encodeURIComponent(receipt.hash)}`
     : '';
   const path = `/merchants/${encodeURIComponent(scope.merchantId)}/receipts${suffix}`;
-  return useRead(`${scope.deploymentId}:${path}`, async () => {
-    const response = await fetch(api + path, { cache: 'no-store' });
-    if (!response.ok) throw new Error('Payment records could not be loaded.');
-    const data = (await response.json()) as ReceiptScope & {
-      receipts: unknown;
-    };
-    if (
-      data.deploymentId !== scope.deploymentId ||
-      data.merchantId !== scope.merchantId ||
-      !Array.isArray(data.receipts) ||
-      !data.receipts.every(validPayment)
-    )
-      throw new Error(
-        'Could not verify the payment records for this merchant.',
-      );
-    if (
-      receipt &&
-      (data.receipts.length > 1 ||
-        data.receipts.some(
-          (row) =>
-            row.chainId !== receipt.chainId ||
-            row.transactionHash.toLowerCase() !== receipt.hash.toLowerCase(),
-        ))
-    )
-      throw new Error('The payment record differs from the requested receipt.');
-    return data.receipts;
-  });
+  return useRead(
+    `${scope.deploymentId}:${path}`,
+    async () => {
+      const response = await fetch(api + path, { cache: 'no-store' });
+      if (!response.ok) throw new Error('Payment records could not be loaded.');
+      const data = (await response.json()) as ReceiptScope & {
+        receipts: unknown;
+      };
+      if (
+        data.deploymentId !== scope.deploymentId ||
+        data.merchantId !== scope.merchantId ||
+        !Array.isArray(data.receipts) ||
+        !data.receipts.every(validPayment)
+      )
+        throw new Error(
+          'Could not verify the payment records for this merchant.',
+        );
+      if (
+        receipt &&
+        (data.receipts.length > 1 ||
+          data.receipts.some(
+            (row) =>
+              row.chainId !== receipt.chainId ||
+              row.transactionHash.toLowerCase() !== receipt.hash.toLowerCase(),
+          ))
+      )
+        throw new Error(
+          'The payment record differs from the requested receipt.',
+        );
+      return data.receipts;
+    },
+    scope.interval,
+  );
 }
 
 export function CopyValue({

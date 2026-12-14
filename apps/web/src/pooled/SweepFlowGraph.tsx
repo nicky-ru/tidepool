@@ -534,7 +534,9 @@ export function SweepFlowPage({ deployment, view }: PoolContext) {
   useEffect(() => {
     if (!replayMode || !playing) return;
     const timer = window.setInterval(() => {
-      setStep((current) => (current + 1) % REPLAY_STAGES.length);
+      if (!document.hidden) {
+        setStep((current) => (current + 1) % REPLAY_STAGES.length);
+      }
     }, 1800);
     return () => window.clearInterval(timer);
   }, [replayMode, playing]);
