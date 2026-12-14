@@ -98,6 +98,11 @@ async function flushMicrotasks() {
   for (let i = 0; i < 10; i++) await Promise.resolve();
 }
 
+async function flushRpcBatch() {
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await flushMicrotasks();
+}
+
 function makeDeployment(
   release: PooledDeployment['release'] = 'pooled-testnet-004',
 ): PooledDeployment {
@@ -182,36 +187,41 @@ describe('Operator automator reserve actions & testnet generalizations', () => {
     localStorage.clear();
     mockRouteClients.clear();
     vi.clearAllMocks();
+    const rpcReply = (item: { id?: number; method?: string }) => ({
+      jsonrpc: '2.0',
+      id: item.id ?? 1,
+      result:
+        item.method === 'eth_estimateGas'
+          ? '0x5208'
+          : item.method === 'eth_getTransactionReceipt'
+            ? {
+                status: '0x1',
+                transactionHash: '0x' + 'aa'.repeat(32),
+                blockNumber: '0x64',
+                blockHash: '0x' + '11'.repeat(32),
+                from: pooledTestnetDeployment.operator,
+                to: pooledTestnetDeployment.coordinator.automator,
+                cumulativeGasUsed: '0x5208',
+                gasUsed: '0x5208',
+                logs: [],
+                logsBloom: '0x' + '00'.repeat(256),
+                transactionIndex: '0x0',
+                type: '0x2',
+              }
+            : null,
+    });
     vi.stubGlobal(
       'fetch',
       vi.fn(async (_url: string, init?: RequestInit) => {
-        const body = JSON.parse(String(init?.body ?? '{}')) as {
-          id?: number;
-          method?: string;
-        };
-        const result =
-          body.method === 'eth_estimateGas'
-            ? '0x5208'
-            : body.method === 'eth_getTransactionReceipt'
-              ? {
-                  status: '0x1',
-                  transactionHash: '0x' + 'aa'.repeat(32),
-                  blockNumber: '0x64',
-                  blockHash: '0x' + '11'.repeat(32),
-                  from: pooledTestnetDeployment.operator,
-                  to: pooledTestnetDeployment.coordinator.automator,
-                  cumulativeGasUsed: '0x5208',
-                  gasUsed: '0x5208',
-                  logs: [],
-                  logsBloom: '0x' + '00'.repeat(256),
-                  transactionIndex: '0x0',
-                  type: '0x2',
-                }
-              : null;
-        return new Response(
-          JSON.stringify({ jsonrpc: '2.0', id: body.id ?? 1, result }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
-        );
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as
+          { id?: number; method?: string } | { id?: number; method?: string }[];
+        const payload = Array.isArray(parsed)
+          ? parsed.map(rpcReply)
+          : rpcReply(parsed);
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       }),
     );
     if (typeof HTMLDialogElement !== 'undefined') {
@@ -323,7 +333,7 @@ describe('Operator automator reserve actions & testnet generalizations', () => {
     expect(confirmBtn).toBeDefined();
     await act(async () => {
       confirmBtn!.click();
-      await flushMicrotasks();
+      await flushRpcBatch();
     });
 
     const continueBtn = Array.from(container.querySelectorAll('button')).find(
@@ -333,6 +343,9 @@ describe('Operator automator reserve actions & testnet generalizations', () => {
     await act(async () => {
       continueBtn!.click();
       await flushMicrotasks();
+    });
+    await act(async () => {
+      await flushRpcBatch();
     });
 
     expect(mockCoordClient.simulateContract).toHaveBeenCalledWith(
@@ -362,7 +375,7 @@ describe('Operator automator reserve actions & testnet generalizations', () => {
     expect(coverBtn).toBeDefined();
     await act(async () => {
       coverBtn!.click();
-      await flushMicrotasks();
+      await flushRpcBatch();
     });
 
     const continueCoverBtn = Array.from(
@@ -372,6 +385,9 @@ describe('Operator automator reserve actions & testnet generalizations', () => {
     await act(async () => {
       continueCoverBtn!.click();
       await flushMicrotasks();
+    });
+    await act(async () => {
+      await flushRpcBatch();
     });
 
     expect(mockCoordClient.simulateContract).toHaveBeenCalledWith(
@@ -392,7 +408,7 @@ describe('Operator automator reserve actions & testnet generalizations', () => {
     });
   });
 
-  it('uses 12s poll interval on pooled-testnet-004 and enforces testnet freshness in readPoolInventory', async () => {
+  it('uses 30s poll interval on pooled-testnet-004 and enforces testnet freshness in readPoolInventory', async () => {
     vi.useFakeTimers();
     const d = makeDeployment('pooled-testnet-004');
     const nowSec = BigInt(Math.floor(Date.now() / 1000));
@@ -444,9 +460,15 @@ describe('Operator automator reserve actions & testnet generalizations', () => {
     });
     expect(baseClient.getBlock).toHaveBeenCalledTimes(2);
 
-    // At 12s (testnet interval), SHOULD poll again.
+    // At 12s, should still NOT have polled again on testnet (30s interval).
     await act(async () => {
       await vi.advanceTimersByTimeAsync(9_000);
+    });
+    expect(baseClient.getBlock).toHaveBeenCalledTimes(2);
+
+    // At 30s (testnet interval), SHOULD poll again.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(18_000);
     });
     expect(baseClient.getBlock).toHaveBeenCalledTimes(4);
 

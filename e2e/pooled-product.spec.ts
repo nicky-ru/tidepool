@@ -581,15 +581,43 @@ test('pooled product journeys use wallet transactions and restored protocol stat
     await retryPoolReads.click();
     const receipts = '**/api/v02/rpc/31337';
     await page.route(receipts, async (route) => {
-      const rpc = route.request().postDataJSON() as {
-        id: number;
-        method: string;
-      };
-      if (rpc.method === 'eth_getTransactionReceipt')
+      type RpcCall = { id: number; method: string };
+      const payload = route.request().postDataJSON() as RpcCall | RpcCall[];
+      if (!Array.isArray(payload)) {
+        if (payload.method === 'eth_getTransactionReceipt')
+          await route.fulfill({
+            json: { jsonrpc: '2.0', id: payload.id, result: null },
+          });
+        else await route.continue();
+        return;
+      }
+      const receiptIds = new Set(
+        payload
+          .filter((c) => c.method === 'eth_getTransactionReceipt')
+          .map((c) => c.id),
+      );
+      if (receiptIds.size === 0) {
+        await route.continue();
+        return;
+      }
+      if (receiptIds.size === payload.length) {
         await route.fulfill({
-          json: { jsonrpc: '2.0', id: rpc.id, result: null },
+          json: payload.map((c) => ({
+            jsonrpc: '2.0',
+            id: c.id,
+            result: null,
+          })),
         });
-      else await route.continue();
+        return;
+      }
+      const response = await route.fetch();
+      const results = (await response.json()) as { id: number }[];
+      const patched = results.map((item) =>
+        receiptIds.has(item.id)
+          ? { jsonrpc: '2.0', id: item.id, result: null }
+          : item,
+      );
+      await route.fulfill({ response, json: patched });
     });
     await page.getByRole('button', { name: 'Confirm deposit' }).click();
     await continueToWallet(page);

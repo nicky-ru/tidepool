@@ -21,7 +21,16 @@ import {
   keccak256,
   type Hex,
 } from 'viem';
-import { api, chainName, get, usd, useAction, useRead, when } from './local.js';
+import {
+  api,
+  chainName,
+  get,
+  readInterval,
+  usd,
+  useAction,
+  useRead,
+  when,
+} from './local.js';
 import { Corrective } from './Corrective.js';
 import { MerchantVaults, type MerchantVaultView } from './MerchantVaults.js';
 import {
@@ -86,6 +95,7 @@ export function Treasury(
         {...context.paymentReceipt}
         deploymentId={d.deploymentId}
         merchantId={registeredMerchant(d, wallet.account).merchantId}
+        interval={readInterval(d)}
       />
     );
   }
@@ -213,19 +223,25 @@ function Merchant(
   const { deployment: d, wallet, view, merchant, section } = context;
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
   useEffect(() => {
-    const timer = window.setInterval(
-      () => setNow(Math.floor(Date.now() / 1000)),
-      1000,
-    );
-    return () => window.clearInterval(timer);
+    const update = () => {
+      if (!document.hidden) setNow(Math.floor(Date.now() / 1000));
+    };
+    const timer = window.setInterval(update, 1000);
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', update);
+    };
   }, []);
   const [selected, selectChain] = useState<number>();
   const [saved, setSaved] = useState<SignedMerchantEndpoint>();
   const lastVaultReads = useRef(
     new Map<number, MerchantVaultView['lastObservation']>(),
   );
-  const endpointRead = useRead(`${d.deploymentId}:${merchant.merchantId}`, () =>
-    endpoint(merchant),
+  const endpointRead = useRead(
+    `${d.deploymentId}:${merchant.merchantId}`,
+    () => endpoint(merchant),
+    readInterval(d),
   );
   const vaults = useRead(
     `${d.deploymentId}:${merchant.merchantId}:vaults`,
@@ -252,6 +268,7 @@ function Merchant(
           }
         }),
       ),
+    readInterval(d),
   );
   const record =
     saved &&
@@ -267,6 +284,7 @@ function Merchant(
       ? `${d.deploymentId}:${merchant.merchantId}:${record.document.revision}`
       : undefined,
     () => get<AcceptanceView>(`/merchants/${merchant.merchantId}/accepts`),
+    readInterval(d),
   );
   const acceptance =
     !expired &&
@@ -533,6 +551,7 @@ function Merchant(
       <PaymentActivity
         deploymentId={d.deploymentId}
         merchantId={merchant.merchantId}
+        interval={readInterval(d)}
       />
       <Panel title="Rebalancing activity">
         {!hasActiveTransfer && quote && 'quote' in quote && (

@@ -50,7 +50,69 @@ function rpcUrlForChain(chainId: number): string | undefined {
   return parsed.href;
 }
 
-function buildHostedApp(): Express {
+const rpcCacheMaxEntries = 500;
+const rpcCacheTtls = new Map<string, number>([
+  ['eth_chainId', 300_000],
+  ['eth_blockNumber', 5_000],
+  ['eth_getBlockByNumber', 5_000],
+  ['eth_call', 5_000],
+  ['eth_getBalance', 5_000],
+  ['eth_getLogs', 5_000],
+]);
+
+interface JsonRpcCall {
+  jsonrpc?: unknown;
+  id?: unknown;
+  method: string;
+  params?: unknown;
+}
+
+function isReadRpcCall(value: unknown): value is JsonRpcCall {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    typeof (value as { method?: unknown }).method === 'string' &&
+    readMethods.has((value as { method: string }).method)
+  );
+}
+
+function isCacheableRpcResponse(
+  value: unknown,
+): value is Record<string, unknown> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    !('error' in value && value.error !== undefined) &&
+    'result' in value
+  );
+}
+
+function withRpcId(
+  cached: Record<string, unknown>,
+  call: JsonRpcCall,
+): Record<string, unknown> {
+  if ('id' in call) return { ...cached, id: call.id };
+  const copy = { ...cached };
+  delete copy.id;
+  return copy;
+}
+
+function isSameOriginHost(
+  origin: string,
+  forwardedOrHost: string | undefined,
+): boolean {
+  const expectedHost = forwardedOrHost?.split(',')[0]?.trim().toLowerCase();
+  if (!expectedHost) return false;
+  try {
+    return new URL(origin).host.toLowerCase() === expectedHost;
+  } catch {
+    return false;
+  }
+}
+
+export function buildHostedApp(): Express {
   const deployment = pooledTestnetDeployment;
   const dbUrl = process.env.DATABASE_URL ?? process.env.POSTGRES_URL;
   const clients = new Map<number, PublicClient>(
@@ -77,7 +139,36 @@ function buildHostedApp(): Express {
   });
 
   const v02 = express.Router();
-  v02.use(express.json({ limit: '32kb' }));
+  v02.use(express.json({ limit: '64kb' }));
+  const rpcCache = new Map<
+    string,
+    { value: Record<string, unknown>; expiresAt: number }
+  >();
+
+  function getCachedRpc(key: string): Record<string, unknown> | undefined {
+    const entry = rpcCache.get(key);
+    if (!entry) return undefined;
+    if (Date.now() >= entry.expiresAt) {
+      rpcCache.delete(key);
+      return undefined;
+    }
+    rpcCache.delete(key);
+    rpcCache.set(key, entry);
+    return entry.value;
+  }
+
+  function setCachedRpc(
+    key: string,
+    value: Record<string, unknown>,
+    ttlMs: number,
+  ) {
+    if (rpcCache.has(key)) rpcCache.delete(key);
+    else if (rpcCache.size >= rpcCacheMaxEntries) {
+      const oldest = rpcCache.keys().next().value;
+      if (oldest !== undefined) rpcCache.delete(oldest);
+    }
+    rpcCache.set(key, { value, expiresAt: Date.now() + ttlMs });
+  }
 
   v02.get('/health', (_req, res) => {
     res.json({
@@ -139,29 +230,128 @@ function buildHostedApp(): Express {
   });
 
   v02.post('/rpc/:chainId', async (req, res) => {
+    const origin = req.get('origin');
+    if (
+      origin !== undefined &&
+      !isSameOriginHost(origin, req.get('x-forwarded-host') ?? req.get('host'))
+    ) {
+      res.status(403).json({ error: 'Use the application origin' });
+      return;
+    }
+
     const chainId = Number(req.params.chainId);
     const upstream = rpcUrlForChain(chainId);
     if (!upstream) {
       res.status(404).json({ error: 'Unsupported chain' });
       return;
     }
-    const call = req.body as { method?: string } | null;
-    if (!call?.method || !readMethods.has(call.method)) {
+
+    const isBatch = Array.isArray(req.body);
+    const calls: unknown[] = isBatch ? req.body : [req.body];
+    if (
+      calls.length === 0 ||
+      calls.length > 50 ||
+      !calls.every(isReadRpcCall)
+    ) {
       res.status(400).json({ error: 'Unsupported RPC method' });
       return;
     }
+
+    const results = new Array<Record<string, unknown>>(calls.length);
+    const misses: {
+      index: number;
+      call: JsonRpcCall;
+      key: string;
+      ttl: number | undefined;
+    }[] = [];
+
+    for (let i = 0; i < calls.length; i++) {
+      const call = calls[i]!;
+      const ttl = rpcCacheTtls.get(call.method);
+      const key = `${chainId}:${call.method}:${JSON.stringify(call.params ?? [])}`;
+      if (ttl !== undefined) {
+        const cached = getCachedRpc(key);
+        if (cached) {
+          results[i] = withRpcId(cached, call);
+          continue;
+        }
+      }
+      misses.push({ index: i, call, key, ttl });
+    }
+
+    if (misses.length === 0) {
+      res.status(200).json(isBatch ? results : results[0]);
+      return;
+    }
+
     try {
+      const upstreamBody = isBatch
+        ? JSON.stringify(misses.map((miss) => miss.call))
+        : JSON.stringify(misses[0]!.call);
       const response = await fetch(upstream, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(req.body),
+        body: upstreamBody,
         redirect: 'error',
         signal: AbortSignal.timeout(9_000),
       });
-      res
-        .status(response.status)
-        .type('application/json')
-        .send(await response.text());
+      const text = await response.text();
+      if (response.status !== 200) {
+        res.status(response.status).type('application/json').send(text);
+        return;
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        res.status(response.status).type('application/json').send(text);
+        return;
+      }
+
+      if (!isBatch) {
+        const miss = misses[0]!;
+        if (miss.ttl !== undefined && isCacheableRpcResponse(parsed)) {
+          setCachedRpc(miss.key, parsed, miss.ttl);
+        }
+        res.status(200).type('application/json').send(text);
+        return;
+      }
+
+      if (!Array.isArray(parsed)) {
+        res
+          .status(misses.length === calls.length ? 200 : 502)
+          .type('application/json')
+          .send(text);
+        return;
+      }
+
+      const byId = new Map<unknown, Record<string, unknown>[]>();
+      for (const item of parsed) {
+        if (typeof item === 'object' && item !== null && !Array.isArray(item)) {
+          const record = item as Record<string, unknown>;
+          const queue = byId.get(record.id) ?? [];
+          queue.push(record);
+          byId.set(record.id, queue);
+        }
+      }
+
+      for (let k = 0; k < misses.length; k++) {
+        const miss = misses[k]!;
+        const queue = byId.get(miss.call.id);
+        const item = queue && queue.length > 0 ? queue.shift()! : parsed[k];
+        if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+          res.status(502).json({ error: 'rpc_unavailable' });
+          return;
+        }
+        const record = item as Record<string, unknown>;
+        if (miss.ttl !== undefined && isCacheableRpcResponse(record)) {
+          setCachedRpc(miss.key, record, miss.ttl);
+        }
+        results[miss.index] = record;
+      }
+
+      res.status(200).json(results);
     } catch {
       res.status(503).json({ error: 'rpc_unavailable' });
     }

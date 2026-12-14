@@ -14,6 +14,7 @@ import type {
 import { erc20Abi, formatUnits, isAddressEqual } from 'viem';
 import {
   chainName,
+  readInterval,
   requireRegistry,
   requireRoute,
   shares,
@@ -59,7 +60,7 @@ export type PoolContext = {
 
 function usePoolInventory(deployment: PooledDeployment) {
   const [first, second] = deployment.routes;
-  const interval = poolReadInterval(deployment);
+  const interval = readInterval(deployment);
   const base = useRead(
     `${deployment.deploymentId}:${first!.chainId}`,
     () => readPoolInventory(deployment, first!.chainId),
@@ -74,10 +75,6 @@ function usePoolInventory(deployment: PooledDeployment) {
     { ...base, chainId: first!.chainId },
     { ...unichain, chainId: second!.chainId },
   ];
-}
-
-function poolReadInterval(deployment: PooledDeployment) {
-  return deployment.release !== 'local-v02-001' ? 12_000 : 3000;
 }
 
 export function Pools({ deployment }: PoolContext) {
@@ -303,7 +300,7 @@ function Deposit({ deployment: d, wallet, refresh }: PoolContext) {
   }>();
   const account = wallet.account;
   const key = account && `${d.deploymentId}:${chainId}:${account}`;
-  const interval = poolReadInterval(d);
+  const interval = readInterval(d);
   const balance = useRead(
     editing ? key : undefined,
     () => funding(d, chainId, account!),
@@ -603,7 +600,7 @@ export function Liquidity(context: PoolContext) {
   const { deployment: d, wallet } = context;
   const { account } = wallet;
   const key = account && `${d.deploymentId}:${account}`;
-  const interval = poolReadInterval(d);
+  const interval = readInterval(d);
   const terms = useRead(key, () => poolTerms(d), interval);
   const position = useRead(key, () => ownedShares(d, account!), interval);
   const requests = useRead(key, () => lpRequests(d, account!), interval);

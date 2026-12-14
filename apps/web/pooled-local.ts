@@ -49,7 +49,7 @@ async function input(req: IncomingMessage) {
   let result = '';
   for await (const part of req) {
     result += part as string;
-    if (Buffer.byteLength(result) > 32_768)
+    if (Buffer.byteLength(result) > 65_536)
       throw new Error('Request too large');
   }
   return result;
@@ -185,8 +185,26 @@ async function localRequest(req: IncomingMessage, res: ServerResponse) {
       }
     }
     body = await input(req);
-    const call = JSON.parse(body) as { method?: string } | null;
-    if (!call?.method || !readMethods.has(call.method)) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      json(res, 400, '{"error":"Unsupported local read"}');
+      return;
+    }
+    const calls = Array.isArray(parsed) ? parsed : [parsed];
+    if (
+      calls.length === 0 ||
+      calls.length > 50 ||
+      !calls.every(
+        (item) =>
+          typeof item === 'object' &&
+          item !== null &&
+          !Array.isArray(item) &&
+          typeof (item as { method?: unknown }).method === 'string' &&
+          readMethods.has((item as { method: string }).method),
+      )
+    ) {
       json(res, 400, '{"error":"Unsupported local read"}');
       return;
     }
